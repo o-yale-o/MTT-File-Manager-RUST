@@ -208,6 +208,7 @@ sidebar:
   group_delete: "Delete group"
   group_name_exists: "A group with this name already exists."
 tags:
+  persistence_failed: "Could not save tag changes. Saved state will be restored."
   browser_search: "Search tags or folders…"
   browser_select: "Select an item to view or edit its details."
   browser_details: "Details"
@@ -370,6 +371,7 @@ file_info:
   subfolders: "Subfolders:"
   files: "Files:"
   calculating: "Calculating..."
+  size_suspended_deletion: "Calculation suspended during deletion"
   unavailable: "Unavailable"
   metadata: "Metadata:"
   metadata_loading: "Loading..."

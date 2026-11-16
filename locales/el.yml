@@ -208,6 +208,7 @@ sidebar:
   group_delete: "Διαγραφή ομάδας"
   group_name_exists: "Υπάρχει ήδη ομάδα με αυτό το όνομα."
 tags:
+  persistence_failed: "Δεν ήταν δυνατή η αποθήκευση των ετικετών. Θα επαναφερθεί η αποθηκευμένη κατάσταση."
   browser_search: "Αναζήτηση ετικετών ή φακέλων…"
   browser_select: "Επιλέξτε ένα στοιχείο για προβολή ή επεξεργασία λεπτομερειών."
   browser_details: "Λεπτομέρειες"
@@ -370,6 +371,7 @@ file_info:
   subfolders: "Υποφάκελοι:"
   files: "Αρχεία:"
   calculating: "Υπολογισμός..."
+  size_suspended_deletion: "Ο υπολογισμός αναστέλλεται κατά τη διαγραφή"
   unavailable: "Μη διαθέσιμο"
   metadata: "Μεταδεδομένα:"
   metadata_loading: "Φόρτωση..."
