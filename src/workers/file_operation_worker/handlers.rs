@@ -1396,9 +1396,8 @@ pub(super) fn handle_empty_recycle_bin(
     let _ = result_sender.send(FileOperationResult::RecycleBinChanged);
 }
 
-/// Shows ONE combined Windows Properties dialog for the whole selection,
-/// matching Explorer's multi-selection behavior (single aggregated window).
-/// Fire-and-forget: the shell dialog manages its own lifetime.
+/// Shows grouped Windows Properties where possible, falling back to individual
+/// dialogs when the Shell cannot handle the selection together.
 pub(super) fn handle_show_properties(paths: Vec<std::path::PathBuf>, hwnd: SendHwnd) {
     use crate::infrastructure::windows::native_menu::show_properties_for_selection;
     if let Err(e) = show_properties_for_selection(hwnd.0, &paths) {
