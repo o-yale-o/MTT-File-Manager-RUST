@@ -1,4 +1,4 @@
-; ==========================================================================
+﻿; ==========================================================================
 ; MTT File Manager - Inno Setup Script
 ; ==========================================================================
 ; Requires: Inno Setup 6+ (https://jrsoftware.org/isinfo.php)
@@ -207,7 +207,7 @@ begin
     ExpandConstant('{autopf}\{#MyAppName}')) = 0;
 end;
 
-function StartSearchServiceAfterFailedCleanup: Boolean;
+function StartSearchServiceAfterFailedStop: Boolean;
 var
   ResultCode: Integer;
   Attempts: Integer;
@@ -271,6 +271,7 @@ end;
 // Before Inno Setup copies any files, stop the running service so that:
 //   1. The .exe is not locked and can be replaced.
 //   2. The service cannot be killed mid-write leaving .bin.tmp on disk.
+// The search index cache is retained across upgrades.
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   ServiceWasRunning: Boolean;
@@ -283,17 +284,8 @@ begin
     if not StopSearchServiceIfRunning(ServiceWasRunning) then
     begin
       if ServiceWasRunning then
-        StartSearchServiceAfterFailedCleanup;
+        StartSearchServiceAfterFailedStop;
       RaiseException(CustomMessage('SearchServiceStopTimeout'));
-    end;
-
-    // Remove cache on upgrades and any cache pre-created before a fresh
-    // install. Only this regenerable ProgramData directory is affected.
-    if not DeleteProgramDataCache then
-    begin
-      if ServiceWasRunning and not StartSearchServiceAfterFailedCleanup then
-        Log('Failed to restart the previous search service after cache cleanup failure.');
-      RaiseException(CustomMessage('CacheCleanupError'));
     end;
   end;
 
@@ -338,28 +330,23 @@ english.InstallSearchService=Installing search service...
 english.StartSearchService=Starting search service...
 english.SecureInstallDirectoryError=MTT File Manager must be installed in its protected Program Files directory.
 english.SearchServiceStopTimeout=The search service did not stop within 30 seconds. Setup was stopped before updating any files.
-english.CacheCleanupError=Unable to securely remove the previous search index cache. Setup was stopped before installing the update.
 
-portuguese.InstallSearchService=Instalando o serviço de busca...
-portuguese.StartSearchService=Iniciando o serviço de busca...
+portuguese.InstallSearchService=Instalando o servi莽o de busca...
+portuguese.StartSearchService=Iniciando o servi莽o de busca...
 portuguese.SecureInstallDirectoryError=O MTT File Manager deve ser instalado na pasta protegida Arquivos de Programas.
-portuguese.SearchServiceStopTimeout=O serviço de busca não foi interrompido em 30 segundos. A instalação foi interrompida antes da atualização dos arquivos.
-portuguese.CacheCleanupError=Não foi possível remover com segurança o cache anterior do índice de busca. A instalação foi interrompida antes da atualização.
+portuguese.SearchServiceStopTimeout=O servi莽o de busca n茫o foi interrompido em 30 segundos. A instala莽茫o foi interrompida antes da atualiza莽茫o dos arquivos.
 
-chinese.InstallSearchService=正在安装搜索服务...
-chinese.StartSearchService=正在启动搜索服务...
-chinese.SecureInstallDirectoryError=MTT File Manager 必须安装在受保护的“程序文件”目录中。
-chinese.SearchServiceStopTimeout=搜索服务未能在 30 秒内停止。安装程序已停止，尚未更新任何文件。
-chinese.CacheCleanupError=无法安全删除之前的搜索索引缓存。安装程序已停止，尚未安装更新。
+chinese.InstallSearchService=姝ｅ湪瀹夎鎼滅储鏈嶅姟...
+chinese.StartSearchService=姝ｅ湪鍚姩鎼滅储鏈嶅姟...
+chinese.SecureInstallDirectoryError=MTT File Manager 蹇呴』瀹夎鍦ㄥ彈淇濇姢鐨勨€滅▼搴忔枃浠垛€濈洰褰曚腑銆?
+chinese.SearchServiceStopTimeout=鎼滅储鏈嶅姟鏈兘鍦?30 绉掑唴鍋滄銆傚畨瑁呯▼搴忓凡鍋滄锛屽皻鏈洿鏂颁换浣曟枃浠躲€?
 
-russian.InstallSearchService=Установка службы поиска...
-russian.StartSearchService=Запуск службы поиска...
-russian.SecureInstallDirectoryError=MTT File Manager необходимо установить в защищённую папку Program Files.
-russian.SearchServiceStopTimeout=Служба поиска не остановилась за 30 секунд. Установка прервана до обновления файлов.
-russian.CacheCleanupError=Не удалось безопасно удалить предыдущий кэш индекса поиска. Установка прервана до установки обновления.
+russian.InstallSearchService=校褋褌邪薪芯胁泻邪 褋谢褍卸斜褘 锌芯懈褋泻邪...
+russian.StartSearchService=袟邪锌褍褋泻 褋谢褍卸斜褘 锌芯懈褋泻邪...
+russian.SecureInstallDirectoryError=MTT File Manager 薪械芯斜褏芯写懈屑芯 褍褋褌邪薪芯胁懈褌褜 胁 蟹邪褖懈褖褢薪薪褍褞 锌邪锌泻褍 Program Files.
+russian.SearchServiceStopTimeout=小谢褍卸斜邪 锌芯懈褋泻邪 薪械 芯褋褌邪薪芯胁懈谢邪褋褜 蟹邪 30 褋械泻褍薪写. 校褋褌邪薪芯胁泻邪 锌褉械褉胁邪薪邪 写芯 芯斜薪芯胁谢械薪懈褟 褎邪泄谢芯胁.
 
-greek.InstallSearchService=Εγκατάσταση της υπηρεσίας αναζήτησης...
-greek.StartSearchService=Εκκίνηση της υπηρεσίας αναζήτησης...
-greek.SecureInstallDirectoryError=Το MTT File Manager πρέπει να εγκατασταθεί στον προστατευμένο κατάλογο Program Files.
-greek.SearchServiceStopTimeout=Η υπηρεσία αναζήτησης δεν σταμάτησε εντός 30 δευτερολέπτων. Η εγκατάσταση διακόπηκε πριν ενημερωθούν αρχεία.
-greek.CacheCleanupError=Δεν ήταν δυνατή η ασφαλής αφαίρεση της προηγούμενης cache του ευρετηρίου αναζήτησης. Η εγκατάσταση διακόπηκε πριν από την εγκατάσταση της ενημέρωσης.
+greek.InstallSearchService=螘纬魏伪蟿维蟽蟿伪蟽畏 蟿畏蟼 蠀蟺畏蟻蔚蟽委伪蟼 伪谓伪味萎蟿畏蟽畏蟼...
+greek.StartSearchService=螘魏魏委谓畏蟽畏 蟿畏蟼 蠀蟺畏蟻蔚蟽委伪蟼 伪谓伪味萎蟿畏蟽畏蟼...
+greek.SecureInstallDirectoryError=韦慰 MTT File Manager 蟺蟻苇蟺蔚喂 谓伪 蔚纬魏伪蟿伪蟽蟿伪胃蔚委 蟽蟿慰谓 蟺蟻慰蟽蟿伪蟿蔚蠀渭苇谓慰 魏伪蟿维位慰纬慰 Program Files.
+greek.SearchServiceStopTimeout=螚 蠀蟺畏蟻蔚蟽委伪 伪谓伪味萎蟿畏蟽畏蟼 未蔚谓 蟽蟿伪渭维蟿畏蟽蔚 蔚谓蟿蠈蟼 30 未蔚蠀蟿蔚蟻慰位苇蟺蟿蠅谓. 螚 蔚纬魏伪蟿维蟽蟿伪蟽畏 未喂伪魏蠈蟺畏魏蔚 蟺蟻喂谓 蔚谓畏渭蔚蟻蠅胃慰蠉谓 伪蟻蠂蔚委伪.
