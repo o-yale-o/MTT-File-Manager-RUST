@@ -13,6 +13,7 @@ pub(crate) mod disk_analysis;
 pub(crate) mod drive_health_badge;
 pub(crate) mod folder_appearance;
 pub mod fonts;
+pub(crate) mod frame_timing;
 pub mod global_search_overlay;
 
 pub mod icon_loader;

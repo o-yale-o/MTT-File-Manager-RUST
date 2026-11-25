@@ -104,6 +104,10 @@ coverage/
 !/vendor/betteroffice-docx-raster/
 !/vendor/betteroffice-docx-raster/**
 /vendor/betteroffice-docx-raster/Cargo.lock
+!/vendor/egui-wgpu/
+!/vendor/egui-wgpu/**
+/vendor/egui-wgpu/Cargo.lock
+/vendor/egui-wgpu/target/
 # ============================================
 # Other Project-Specific Files
 # ============================================
