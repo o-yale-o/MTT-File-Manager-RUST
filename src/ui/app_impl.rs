@@ -36,6 +36,7 @@ struct RepaintDeadlineInputs {
     drive_health_wakeup_in: Option<Duration>,
     background_memory_monitor_active: bool,
     system_theme_poll_remaining: Option<Duration>,
+    idle_trim_wakeup_in: Option<Duration>,
 }
 
 fn remaining_after_frame_check(elapsed: Duration, interval: Duration) -> Duration {
@@ -79,6 +80,9 @@ fn next_background_repaint(inputs: RepaintDeadlineInputs) -> Duration {
     if let Some(remaining) = inputs.system_theme_poll_remaining {
         deadline = deadline.min(remaining);
     }
+    if let Some(remaining) = inputs.idle_trim_wakeup_in {
+        deadline = deadline.min(remaining);
+    }
 
     deadline
 }
@@ -114,6 +118,7 @@ impl ImageViewerApp {
             system_theme_poll_remaining: (self.theme_mode == ThemeMode::System).then(|| {
                 SYSTEM_THEME_POLL_INTERVAL.saturating_sub(self.last_system_theme_poll.elapsed())
             }),
+            idle_trim_wakeup_in: self.idle_trim_wakeup_in(),
         });
         ctx.request_repaint_after(deadline);
     }
@@ -173,6 +178,10 @@ impl ImageViewerApp {
         diagnostic_stage.lap("background_drive_requests");
         #[cfg(feature = "online-updates")]
         self.poll_updates(ctx);
+        // Consume finished scans first: quiet periodic results do not wake the
+        // UI, and a pending slot left unconsumed would skip the next refresh.
+        self.poll_drive_scan();
+        self.poll_drive_info();
         if self.file_operation_state.file_ops_in_progress == 0 {
             self.refresh_drives_if_needed();
         }
@@ -181,8 +190,6 @@ impl ImageViewerApp {
         let t2 = std::time::Instant::now();
         diagnostic_stage.lap("background_poll_results");
         stall_watchdog::enter(Stage::PollResults);
-        self.poll_drive_scan();
-        self.poll_drive_info();
         self.poll_drive_health();
         self.dispatch_drive_health_requests();
         self.validate_tab_tree_reveals();
@@ -462,7 +469,7 @@ impl eframe::App for ImageViewerApp {
                                     rust_i18n::t!("context_menu.shell_menu_error").to_string(),
                                 );
                                 // Remove the loading placeholder on error so the menu doesn't
-                                // keep showing a stale "Loading鈥? item.
+                                // keep showing a stale "Loading閳? item.
                                 self.context_menu.items.retain(|item| {
                                     item.command_string.as_deref()
                                         != Some(
@@ -807,7 +814,7 @@ impl eframe::App for ImageViewerApp {
         // Watchdog: a live drag whose primary button is already up, with no
         // release event this frame, means the release frame was missed (e.g.
         // the button came up over another window). Without this the stale
-        // `is_item_dragging` flag blocks tab navigation forever 鈥?opening a
+        // `is_item_dragging` flag blocks tab navigation forever 閳?opening a
         // saved folder group or a new tab silently failed with a misleading
         // "tab limit reached" hint until the app was restarted.
         if self.is_item_dragging
@@ -1043,6 +1050,7 @@ mod tests {
             drive_health_wakeup_in: None,
             background_memory_monitor_active: false,
             system_theme_poll_remaining: None,
+            idle_trim_wakeup_in: None,
         }
     }
 
@@ -1120,6 +1128,16 @@ mod tests {
         assert_eq!(changed_system_theme(true, Some(false)), None);
         assert_eq!(changed_system_theme(false, Some(false)), Some(true));
         assert_eq!(changed_system_theme(true, Some(true)), Some(false));
+    }
+
+    #[test]
+    fn pending_idle_trim_schedules_a_single_earlier_wakeup() {
+        let inputs = RepaintDeadlineInputs {
+            idle_trim_wakeup_in: Some(Duration::from_secs(8)),
+            ..idle_inputs()
+        };
+
+        assert_eq!(next_background_repaint(inputs), Duration::from_secs(8));
     }
 
     #[test]
