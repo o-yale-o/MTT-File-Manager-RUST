@@ -259,6 +259,7 @@ impl eframe::App for ImageViewerApp {
         self.poll_default_file_manager_action();
         self.record_recent_folder();
         self.poll_pending_favorite_open(ctx);
+        crate::gpu_backend::glow_pacing::wait_for_previous_present(frame);
         // Real inter-frame interval tracking (captures hitches that stable_dt
         // smooths away, e.g. stalls in the previous frame's paint/swap phase).
         self.track_frame_interval();
@@ -469,7 +470,7 @@ impl eframe::App for ImageViewerApp {
                                     rust_i18n::t!("context_menu.shell_menu_error").to_string(),
                                 );
                                 // Remove the loading placeholder on error so the menu doesn't
-                                // keep showing a stale "Loading閳? item.
+                                // keep showing a stale "Loading闁? item.
                                 self.context_menu.items.retain(|item| {
                                     item.command_string.as_deref()
                                         != Some(
@@ -814,7 +815,7 @@ impl eframe::App for ImageViewerApp {
         // Watchdog: a live drag whose primary button is already up, with no
         // release event this frame, means the release frame was missed (e.g.
         // the button came up over another window). Without this the stale
-        // `is_item_dragging` flag blocks tab navigation forever 閳?opening a
+        // `is_item_dragging` flag blocks tab navigation forever 闁?opening a
         // saved folder group or a new tab silently failed with a misleading
         // "tab limit reached" hint until the app was restarted.
         if self.is_item_dragging
