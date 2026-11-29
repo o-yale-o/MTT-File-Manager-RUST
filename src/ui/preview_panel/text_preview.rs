@@ -442,6 +442,10 @@ fn load_text(path: &StdPath) -> CachedText {
                 slice
             };
             let text = decode(slice, &bytes);
+            // Render like a plain text editor: normalize CRLF → LF, lone CR →
+            // LF, and replace any other control characters with a space so no
+            // raw control glyphs ever reach the screen.
+            let text = sanitize_for_display(&text);
             let virtual_lines = if total_size as usize > VIRTUAL_THRESHOLD_BYTES {
                 Some(Arc::new(build_virtual_lines(&text)))
             } else {
@@ -499,6 +503,28 @@ fn build_virtual_lines(text: &str) -> VirtualLines {
 
 fn has_utf16_bom(bytes: &[u8]) -> bool {
     bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF])
+}
+
+/// Normalize line endings and hide control characters: CRLF → LF, lone CR →
+/// LF, any other C0/C1 control → space. `\t` is kept (the viewer renders it
+/// as columns). Runs once at load time so every render path (highlighted,
+/// plain, virtualized) shows clean editor-style text.
+fn sanitize_for_display(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\r' => {
+                if chars.peek() != Some(&'\n') {
+                    out.push('\n');
+                }
+            }
+            '\n' | '\t' => out.push(ch),
+            c if c.is_control() => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Auto-detect encoding and decode, following the same chain as MadEdit
@@ -601,6 +627,13 @@ fn ansi_to_string(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod encoding_tests {
+    #[test]
+    fn sanitize_normalizes_line_endings_and_controls() {
+        assert_eq!(super::sanitize_for_display("a\r\nb\rc\nd"), "a\nb\nc\nd");
+        assert_eq!(super::sanitize_for_display("x\u{1}[31my\u{7}z"), "x [31my z");
+        assert_eq!(super::sanitize_for_display("tab\tkept"), "tab\tkept");
+    }
+
     /// A >256KB UTF-8 file cut mid-character must still decode as UTF-8
     /// (regression: the raw 256KB cut broke a char → misdetected as GBK).
     #[test]

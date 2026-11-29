@@ -10,6 +10,7 @@ pub mod remote_svg_loader;
 pub mod svg_preview;
 pub mod xlsx_preview;
 pub mod text_preview;
+mod text_kind;
 pub mod utils;
 pub mod video_preview;
 
@@ -166,6 +167,14 @@ pub fn render_preview_panel(
 
     // === TEXT PREVIEW (read-only, Win11-Explorer style) ===
     if !file.is_dir && text_preview::is_text_previewable(&text_ext) {
+        text_preview::render_text_preview(ui, &file.path);
+        return action;
+    }
+
+    // Unknown extension: classify by CONTENT (8 KB sample, cached per
+    // path+mtime+size). Text-capable files with non-standard names still get
+    // their text preview; real binaries keep the info fallback.
+    if !file.is_dir && text_kind::content_looks_like_text(&file.path) {
         text_preview::render_text_preview(ui, &file.path);
         return action;
     }
