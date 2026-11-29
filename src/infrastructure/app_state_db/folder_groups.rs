@@ -312,15 +312,16 @@ impl AppStateDb {
 mod tests {
     use super::*;
 
-    fn temp_state_dir() -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("mtt_groups_test_{}", std::process::id()));
+    fn temp_state_dir(name: &str) -> std::path::PathBuf {
+        // Unique per test: tests run in parallel and must not share a database.
+        let dir = std::env::temp_dir().join(format!("mtt_groups_test_{name}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }
 
     #[test]
     fn groups_round_trip_with_paths_and_unique_names() {
-        let dir = temp_state_dir();
+        let dir = temp_state_dir("round_trip");
         let db = AppStateDb::new(dir.clone()).expect("test db");
         let paths = vec!["C:\\One".to_string(), "D:\\Two".to_string()];
         let id = db.save_folder_group("Work", &paths).expect("insert");
@@ -360,7 +361,7 @@ mod tests {
 
     #[test]
     fn reordering_groups_and_items_persists_display_order() {
-        let dir = temp_state_dir();
+        let dir = temp_state_dir("reorder");
         let db = AppStateDb::new(dir.clone()).expect("test db");
         let a = db.create_folder_group("A").expect("create A");
         let b = db.create_folder_group("B").expect("create B");
@@ -385,7 +386,7 @@ mod tests {
 
     #[test]
     fn adding_folders_skips_duplicates_and_keeps_order() {
-        let dir = temp_state_dir();
+        let dir = temp_state_dir("add_order");
         let db = AppStateDb::new(dir.clone()).expect("test db");
         let id = db.create_folder_group("G").expect("create");
         assert_eq!(
