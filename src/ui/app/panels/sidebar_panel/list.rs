@@ -101,6 +101,9 @@ pub(super) fn render(
     // turns red with a × and releasing does nothing.
     let mut drop_invalid = false;
     let mut action: Option<ListAction> = None;
+    // Set inside the render closure on a group double-click; the caller
+    // (sidebar dock) turns it into a batch-open after the frame.
+    let mut open_group: Option<i64> = None;
 
     ui.spacing_mut().scroll.fade.strength = 0.0;
     egui::ScrollArea::both()
@@ -126,7 +129,7 @@ pub(super) fn render(
                 true,
                 false,
             );
-            if root.clicked() {
+            if clicked_arrow(ui, &root, 0.0) {
                 action = Some(ListAction::ToggleRoot);
             }
             root.context_menu(|ui| {
@@ -299,9 +302,14 @@ pub(super) fn render(
                                 crate::app::favorites_state::FavoritesDrag::Group(group_id),
                             )));
                         }
+                        // MFC tree-control semantics: the arrow zone toggles
+                        // expand/collapse instantly, a double-click anywhere
+                        // on the row batch-opens the group (independent
+                        // actions — no toggle flash), clicks elsewhere are
+                        // inert.
                         if group_row.double_clicked() {
-                            action = Some(ListAction::OpenGroup(group_id));
-                        } else if group_row.clicked() {
+                            open_group = Some(group_id);
+                        } else if clicked_arrow(ui, &group_row, GROUP_INDENT) {
                             action = Some(ListAction::ToggleGroup(group_id));
                         }
                         group_row.context_menu(|ui| {
@@ -460,7 +468,10 @@ pub(super) fn render(
                             }
                             let tooltip = item.path.clone();
                             let item_row = item_row.on_hover_text(tooltip);
-                            if item_row.clicked() {
+                            // A double-click's first press already opened the
+                            // folder; the second press must not open it again.
+                            if item_row.double_clicked() {
+                            } else if item_row.clicked() {
                                 action = Some(ListAction::OpenFolder {
                                     group_id: Some(group.id),
                                     path: item.path.clone(),
@@ -515,7 +526,7 @@ pub(super) fn render(
                 true,
                 false,
             );
-            if recent_row.clicked() {
+            if clicked_arrow(ui, &recent_row, 0.0) {
                 action = Some(ListAction::ToggleRecent);
             }
             if recent_expanded {
@@ -569,7 +580,9 @@ pub(super) fn render(
                         )));
                     }
                     let recent_item = recent_item.on_hover_text(path.as_str());
-                    if recent_item.clicked() {
+                    if recent_item.double_clicked() {
+                        // First press already opened; skip the repeat.
+                    } else if recent_item.clicked() {
                         action = Some(ListAction::OpenFolder {
                             group_id: None,
                             path: path.clone(),
@@ -629,7 +642,6 @@ pub(super) fn render(
         app.favorites_set_drag(None);
     }
 
-    let mut open_group = None;
     match action {
         Some(ListAction::ToggleRoot) => app.favorites_toggle_root(),
         Some(ListAction::ToggleGroup(id)) => app.favorites_toggle_group(id),
@@ -718,10 +730,27 @@ fn target_is_group(target: &FavoritesRenameTarget, group_id: i64) -> bool {
 
 /// Paint the insertion line at the top or bottom edge of the row under the
 /// dragged pointer and return whether the drop inserts *after* that row.
+/// MFC tree semantics: only the expand/collapse arrow zone (left `indent` px
+/// offset, ~15 px wide) toggles a row. Clicks on the label are inert.
+fn clicked_arrow(ui: &egui::Ui, response: &egui::Response, indent: f32) -> bool {
+    if !response.clicked() {
+        return false;
+    }
+    let arrow_zone = egui::Rect::from_min_max(
+        egui::pos2(response.rect.left() + indent, response.rect.top()),
+        egui::pos2(response.rect.left() + indent + 15.0, response.rect.bottom()),
+    );
+    ui.input(|input| {
+        input
+            .pointer
+            .latest_pos()
+            .is_some_and(|pointer| arrow_zone.contains(pointer))
+    })
+}
+
 /// Row hover including the 2 px gap below, so a moving pointer never
 /// slips between rows during a drag.
-fn row_hit(ui: &egui::Ui, rect: egui::Rect) -> bool {
-    ui.input(|input| {
+fn row_hit(ui: &egui::Ui, rect: egui::Rect) -> bool {    ui.input(|input| {
         input.pointer.latest_pos().is_some_and(|pointer| {
             pointer.x >= rect.left()
                 && pointer.x <= rect.right()
