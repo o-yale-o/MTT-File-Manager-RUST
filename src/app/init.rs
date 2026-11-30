@@ -30,7 +30,6 @@ use super::init_preferences::StartupPreferences;
 use super::init_state_builders::{
     build_drive_state, build_file_operation_state, build_folder_size_state, build_layout_state,
 };
-use super::init_workers::font_definitions_with_embedded_icons;
 use super::navigation_state::NavigationState;
 use super::state::{ImageViewerApp, LastInput};
 
@@ -101,7 +100,11 @@ impl ImageViewerApp {
     ) -> Self {
         crate::viewer_runtime::backend::register_context(cc);
         let ctx = cc.egui_ctx.clone();
-        ctx.set_fonts(font_definitions_with_embedded_icons());
+        // NOTE: do NOT set fonts here. main.rs's apply_startup_fonts() already
+        // installed Segoe UI + YaHei (+ remix icons) before this constructor —
+        // re-setting FontDefinitions here used to wipe the CJK fallback, and
+        // every first launch rendered tofu boxes until the background font
+        // loader finished 1-2 s later.
 
         let AppBootstrap {
             file_entry_sender,
