@@ -10,6 +10,7 @@ pub mod remote_svg_loader;
 pub mod svg_preview;
 pub mod xlsx_preview;
 pub mod text_preview;
+mod fold;
 mod text_kind;
 pub mod utils;
 pub mod video_preview;

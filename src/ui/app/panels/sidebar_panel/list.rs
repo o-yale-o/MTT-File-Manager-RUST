@@ -731,7 +731,7 @@ fn target_is_group(target: &FavoritesRenameTarget, group_id: i64) -> bool {
 /// Windows Explorer's expand chevron redrawn as a vector: a small open V
 /// (pointing down when expanded, right when collapsed). Sharper and cleaner
 /// than the ▾/▸ font glyphs, which look soft at small sizes.
-fn paint_explorer_chevron(
+pub(crate) fn paint_explorer_chevron(
     painter: &egui::Painter,
     center: egui::Pos2,
     expanded: bool,

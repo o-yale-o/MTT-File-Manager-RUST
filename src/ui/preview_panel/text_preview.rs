@@ -172,7 +172,23 @@ pub fn render_text_preview(ui: &mut egui::Ui, path: &StdPath) {
             } else {
                 None
             };
-            render_virtual_text(ui, path, &text, &virt, jobs.as_deref().map(Vec::as_slice), text_color);
+            let folds = load_fold_state(ui.ctx(), path, &text);
+            let toggled = render_virtual_text(
+                ui,
+                path,
+                &text,
+                &virt,
+                jobs.as_deref().map(Vec::as_slice),
+                folds.as_ref().map(|f| &f.model),
+                text_color,
+            );
+            if let Some(header) = toggled {
+                if let Some(mut state) = folds.clone() {
+                    state.model.toggle(header);
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(fold_state_id(path), state));
+                }
+            }
         });
 }
 
@@ -198,6 +214,70 @@ fn cached_expanded_with_lines(
     })
 }
 
+use crate::ui::app::panels::sidebar_panel::list::paint_explorer_chevron;
+
+/// Shared embedded syntax set (defaults + MadEdit extras).
+fn syntax_set() -> &'static syntect::parsing::SyntaxSet {
+    static SYNTAX_SET: std::sync::OnceLock<syntect::parsing::SyntaxSet> = std::sync::OnceLock::new();
+    SYNTAX_SET.get_or_init(load_syntax_set)
+}
+
+// == Code folding (model ported from MadEdit's core/fold.rs) ==
+
+use super::fold::FoldModel;
+
+/// Per-file folding state, cached next to the text preview.
+#[derive(Clone)]
+struct PreviewFolds {
+    model: FoldModel,
+    /// Text length the candidates were detected on (cheap change sentinel).
+    version: u64,
+}
+
+fn fold_state_id(path: &StdPath) -> egui::Id {
+    egui::Id::new("text_preview_folds").with(path.as_os_str())
+}
+
+/// Load (or lazily detect) the fold state of `text`. Folding only engages
+/// within the highlight size budget — detection scans every line once — and
+/// only for grammars that define a folding style.
+fn load_fold_state(ctx: &egui::Context, path: &StdPath, text: &str) -> Option<PreviewFolds> {
+    if text.len() > VIRTUAL_THRESHOLD_BYTES {
+        return None;
+    }
+    let id = fold_state_id(path);
+    let version = text.len() as u64;
+    if let Some(hit) = ctx.data_mut(|d| d.get_temp::<PreviewFolds>(id)) {
+        if hit.version == version {
+            return Some(hit);
+        }
+    }
+    let set = syntax_set();
+    let ext = super::preview_ext(path);
+    let syntax = find_preview_syntax(text, &ext, set)?;
+    // MadEdit's ztr display type: *.ztrtoml / *.ztr are `[section]` /
+    // `[[group]]` key-value structures that fold like INI sections. Their
+    // highlight grammar resolves to YAML, which has no folding of its own.
+    let syntax_name = if matches!(ext.to_ascii_lowercase().as_str(), "ztrtoml" | "ztr") {
+        "ztr".to_string()
+    } else {
+        syntax.name.clone()
+    };
+    if super::fold::fold_kind(&syntax_name).is_none() {
+        return None;
+    }
+    // Sanitized text carries LF endings only, so `lines()` is exact.
+    let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let mut model = FoldModel::default();
+    model.refresh(&lines, &syntax_name, version);
+    if !model.has_candidates() {
+        return None;
+    }
+    let state = PreviewFolds { model, version };
+    ctx.data_mut(|d| d.insert_temp(id, state.clone()));
+    Some(state)
+}
+
 /// Per-line virtualized renderer for every file (MadEdit-style): reserves the
 /// full scroll extent, then lays out only the lines currently inside the
 /// viewport each frame. A fixed line-number gutter stays pinned to the left
@@ -208,8 +288,9 @@ fn render_virtual_text(
     text: &str,
     virt: &VirtualLines,
     jobs: Option<&[Arc<egui::Galley>]>,
+    folds: Option<&FoldModel>,
     text_color: egui::Color32,
-) {
+) -> Option<usize> {
     // Fixed size: the preview always renders at PREVIEW_FONT_SIZE regardless
     // of the global Monospace text style.
     let font_id = egui::FontId::monospace(PREVIEW_FONT_SIZE);
@@ -217,25 +298,51 @@ fn render_virtual_text(
 
     let line_count = virt.offsets.len().saturating_sub(1);
     let char_w = ui.fonts_mut(|f| f.glyph_width(&font_id, 'W').max(1.0));
+    // Fold column: 14 px at the gutter's left edge when the file has folds.
+    let foldable = folds.is_some_and(|f| f.has_candidates());
+    let fold_col_w = if foldable { 14.0 } else { 0.0 };
     // Gutter width: right-aligned numbers padded to the widest line number.
     let gutter_digits = if line_count == 0 { 1 } else { line_count.to_string().len() };
-    let gutter_w = (gutter_digits as f32 * char_w + 14.0).max(30.0);
+    let gutter_w = (gutter_digits as f32 * char_w + 14.0).max(30.0) + fold_col_w;
     let content_w = ui.available_width().max(
         (virt.max_line_chars as f32) * char_w,
     );
 
+    // Collapsed blocks: total hidden lines and the display-row -> line map
+    // (each visible display row skips the hidden lines above it).
+    let total_hidden = folds.map_or(0, |f| {
+        f.active().iter().map(|r| r.hidden_lines()).sum()
+    });
+    let visible_rows = line_count.saturating_sub(total_hidden);
+    let map_line = |display_row: usize| -> usize {
+        let mut line = display_row;
+        let mut hidden_before = 0usize;
+        if let Some(f) = folds {
+            for r in f.active() {
+                // The hidden region starts right after the header line; once
+                // this display row reaches it, skip the whole hidden block.
+                if display_row >= r.header + 1 - hidden_before {
+                    line += r.hidden_lines();
+                }
+                hidden_before += r.hidden_lines();
+            }
+        }
+        line.min(line_count.saturating_sub(1))
+    };
+
+    let mut return_toggled: Option<usize> = None;
     egui::ScrollArea::both()
         .id_salt(("text_preview_virtual", path.as_os_str()))
         .auto_shrink([false, false])
         .show(ui, |ui| {
             let (content_rect, _) = ui.allocate_exact_size(
-                egui::vec2(content_w + gutter_w, row_h * line_count as f32),
+                egui::vec2(content_w + gutter_w, row_h * visible_rows as f32),
                 egui::Sense::hover(),
             );
             let clip = ui.clip_rect();
             let first = (((clip.top() - content_rect.top()) / row_h).floor().max(0.0)) as usize;
             let last = (((clip.bottom() - content_rect.top()) / row_h).ceil() as usize + 1)
-                .min(line_count);
+                .min(visible_rows);
 
             // Gutter strip pinned to the clip's left edge (does NOT scroll
             // horizontally). Painted AFTER the text so scrolled content slides
@@ -246,22 +353,23 @@ fn render_virtual_text(
             )
             .intersect(content_rect);
             let painter = ui.painter();
-            for i in first..last {
-                let start = virt.offsets[i] as usize;
-                let end = virt.offsets[i + 1] as usize;
-                let line = &text[start..end];
-                let line = line.strip_suffix('\n').unwrap_or(line);
-                let line = line.strip_suffix('\r').unwrap_or(line);
+            for di in first..last {
+                let line_idx = map_line(di);
+                let start = virt.offsets[line_idx] as usize;
+                let end = virt.offsets[line_idx + 1] as usize;
+                let raw_line = &text[start..end];
+                let raw_line = raw_line.strip_suffix('\n').unwrap_or(raw_line);
+                let raw_line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
                 // Expand tabs per visible line (cheap: only what is on screen).
                 let expanded;
-                let line = if line.contains('\t') {
-                    expanded = expand_tabs(line);
+                let line_text = if raw_line.contains('\t') {
+                    expanded = expand_tabs(raw_line);
                     &expanded[..]
                 } else {
-                    line
+                    raw_line
                 };
-                let top = content_rect.top() + i as f32 * row_h;
-                if let Some(job) = jobs.and_then(|jobs| jobs.get(i)) {
+                let top = content_rect.top() + di as f32 * row_h;
+                if let Some(job) = jobs.and_then(|jobs| jobs.get(line_idx)) {
                     painter.galley(
                         egui::pos2(content_rect.left() + gutter_w, top),
                         job.clone(),
@@ -269,7 +377,7 @@ fn render_virtual_text(
                     );
                 } else {
                     let galley = painter.layout_no_wrap(
-                        line.to_owned(),
+                        line_text.to_owned(),
                         font_id.clone(),
                         text_color,
                     );
@@ -289,22 +397,53 @@ fn render_virtual_text(
                     ],
                     egui::Stroke::new(1.0, text_color.gamma_multiply(0.2)),
                 );
-                for i in first..last {
-                    let top = content_rect.top() + i as f32 * row_h;
+                let mut clicked_header = None;
+                for di in first..last {
+                    let line_idx = map_line(di);
+                    let top = content_rect.top() + di as f32 * row_h;
+                    // Numbers sit directly left of the fold column (MadEdit
+                    // order: numbers → fold arrows → separator → text).
                     let num_galley = painter.layout_no_wrap(
-                        (i + 1).to_string(),
+                        (line_idx + 1).to_string(),
                         font_id.clone(),
                         text_color.gamma_multiply(0.65),
                     );
                     let num_w = num_galley.size().x;
                     painter.galley(
-                        egui::pos2(gutter_bg.right() - 8.0 - num_w, top),
+                        egui::pos2(gutter_bg.right() - fold_col_w - 8.0 - num_w, top),
                         num_galley,
                         text_color,
                     );
+                    // Fold marker: the same hollow vector chevron as the dock
+                    // list's arrows (pointing right when collapsed).
+                    if let Some(marker) = folds.and_then(|f| f.marker(line_idx)) {
+                        let center = egui::pos2(
+                            gutter_bg.right() - fold_col_w * 0.5 - 2.0,
+                            top + row_h * 0.5,
+                        );
+                        let hovered = ui.rect_contains_pointer(egui::Rect::from_center_size(
+                            center,
+                            egui::vec2(fold_col_w, row_h),
+                        ));
+                        let color = if marker.folded || hovered {
+                            text_color
+                        } else {
+                            text_color.gamma_multiply(0.65)
+                        };
+                        paint_explorer_chevron(painter, center, !marker.folded, color);
+                        if hovered && ui.input(|i| i.pointer.primary_clicked()) {
+                            clicked_header = Some(line_idx);
+                        }
+                    }
+                }
+                if let Some(header) = clicked_header {
+                    // Defer the toggle to the caller: mutating the cached fold
+                    // model requires another (non-nested) data lock.
+                    return_toggled = Some(header);
                 }
             }
         });
+    return_toggled
 }
 
 // == Syntax highlighting (syntect) 閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓
@@ -358,17 +497,9 @@ fn build_highlight_jobs(
 ) -> Option<Vec<Arc<egui::text::LayoutJob>>> {
     use syntect::easy::HighlightLines;
     use syntect::highlighting::{Theme, ThemeSet};
-    use syntect::parsing::SyntaxSet;
 
-    static SYNTAX_SET: std::sync::OnceLock<SyntaxSet> = std::sync::OnceLock::new();
     static THEME_LIGHT: std::sync::OnceLock<Theme> = std::sync::OnceLock::new();
     static THEME_DARK: std::sync::OnceLock<Theme> = std::sync::OnceLock::new();
-
-    // One-time load: embedded default syntax definitions (~200 languages,
-    // same set as MadEdit) merged with the MadEdit extras shipped in
-    // `syntaxes/` next to the executable (INI, GitIgnore, Squirrel/.nut,
-    // PowerShell).
-    let _syntax_set = SYNTAX_SET.get_or_init(load_syntax_set);
 
     let theme = if dark_mode {
         THEME_DARK.get_or_init(|| ThemeSet::load_defaults().themes["base16-ocean.dark"].clone())
@@ -377,34 +508,8 @@ fn build_highlight_jobs(
             .get_or_init(|| ThemeSet::load_defaults().themes["base16-ocean.light"].clone())
     };
 
-    let syntax_set = SYNTAX_SET.get().expect("syntax set initialized");
-    // Extensions whose syntax lives under a different name (MadEdit does the
-    // same: TOML highlighting is provided by the YAML grammar). Makefile
-    // variants resolve to the default "Makefile" grammar by name.
-    const SYNTAX_ALIASES: &[(&str, &str)] = &[
-        ("toml", "YAML"),
-        ("ztrtoml", "YAML"),
-        ("tml", "YAML"),
-        ("makefile", "Makefile"),
-        ("gnumakefile", "Makefile"),
-        ("omakefile", "Makefile"),
-        ("mkfile", "Makefile"),
-        ("mk", "Makefile"),
-        ("mak", "Makefile"),
-        ("mf", "Makefile"),
-    ];
-    let syntax = syntax_set
-        .find_syntax_by_extension(ext)
-        .or_else(|| syntax_set.find_syntax_by_extension(ext.trim_start_matches('.')))
-        .or_else(|| {
-            SYNTAX_ALIASES
-                .iter()
-                .find(|(alias, _)| ext.eq_ignore_ascii_case(alias))
-                .and_then(|(_, name)| syntax_set.find_syntax_by_name(name))
-        })
-        // Unknown / no-attribution extension: sniff the content itself
-        // (`.drawio`, `.svg`, `.plist`, extensionless dumps … → XML/JSON/…).
-        .or_else(|| detect_syntax_by_content(text, syntax_set))?;
+    let syntax_set = syntax_set();
+    let syntax = find_preview_syntax(text, ext, syntax_set)?;
 
     let mut highlighter = HighlightLines::new(syntax, theme);
     let mut jobs = Vec::new();
@@ -438,6 +543,42 @@ fn build_highlight_jobs(
         jobs.push(Arc::new(job));
     }
     Some(jobs)
+}
+
+/// Resolve the preview grammar for a file: extension → alias → content
+/// sniffing. Shared by highlighting and code folding.
+fn find_preview_syntax<'a>(
+    text: &str,
+    ext: &str,
+    syntax_set: &'a syntect::parsing::SyntaxSet,
+) -> Option<&'a syntect::parsing::SyntaxReference> {
+    // Extensions whose syntax lives under a different name (MadEdit does the
+    // same: TOML highlighting is provided by the YAML grammar). Makefile
+    // variants resolve to the default "Makefile" grammar by name.
+    const SYNTAX_ALIASES: &[(&str, &str)] = &[
+        ("toml", "YAML"),
+        ("ztrtoml", "YAML"),
+        ("tml", "YAML"),
+        ("makefile", "Makefile"),
+        ("gnumakefile", "Makefile"),
+        ("omakefile", "Makefile"),
+        ("mkfile", "Makefile"),
+        ("mk", "Makefile"),
+        ("mak", "Makefile"),
+        ("mf", "Makefile"),
+    ];
+    syntax_set
+        .find_syntax_by_extension(ext)
+        .or_else(|| syntax_set.find_syntax_by_extension(ext.trim_start_matches('.')))
+        .or_else(|| {
+            SYNTAX_ALIASES
+                .iter()
+                .find(|(alias, _)| ext.eq_ignore_ascii_case(alias))
+                .and_then(|(_, name)| syntax_set.find_syntax_by_name(name))
+        })
+        // Unknown / no-attribution extension: sniff the content itself
+        // (`.drawio`, `.svg`, `.plist`, extensionless dumps … → XML/JSON/…).
+        .or_else(|| detect_syntax_by_content(text, syntax_set))
 }
 
 /// Content sniffing for files whose extension gave no syntax match: pick a

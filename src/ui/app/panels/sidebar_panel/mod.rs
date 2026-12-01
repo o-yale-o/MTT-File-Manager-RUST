@@ -6,7 +6,7 @@ use super::{sidebar_layout, LEFT_SIDEBAR_MAX, LEFT_SIDEBAR_MIN};
 
 mod dock_tabs;
 mod independent;
-mod list;
+pub(crate) mod list;
 mod unified;
 
 pub(super) fn render(app: &mut ImageViewerApp, root_ui: &mut egui::Ui) -> Option<SidebarAction> {

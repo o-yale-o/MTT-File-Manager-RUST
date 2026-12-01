@@ -6,7 +6,7 @@ mod folder_error;
 mod panel_tab_bar;
 mod sidebar_actions;
 mod sidebar_layout;
-mod sidebar_panel;
+pub(crate) mod sidebar_panel;
 
 // Sidebar width constraints
 const LEFT_SIDEBAR_MIN: f32 = 170.0;
