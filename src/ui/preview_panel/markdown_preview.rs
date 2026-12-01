@@ -293,7 +293,8 @@ mod rewrite_isolate {
 mod md_probe {
     #[test]
     fn probe_readme_processed() {
-        std::env::set_var("PROBE_MD", "1");
+        // Edition 2024: `set_var` is unsafe (env changes are not thread-safe).
+        unsafe { std::env::set_var("PROBE_MD", "1") };
         let path = std::path::Path::new(r"G:\back\share\sparrow\里程碑备份\sparrow\README.md");
         let raw = match std::fs::read_to_string(path) { Ok(r) => r, Err(_) => return };
         let md = super::rewrite_image_paths(&super::convert_html_images(&raw), path.parent());

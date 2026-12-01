@@ -60,10 +60,10 @@ impl super::DedicatedImageViewerApp {
     pub(super) fn poll_filmstrip_results(&mut self, ctx: &egui::Context) {
         let mut uploads = 0;
         while uploads < FILMSTRIP_MAX_UPLOADS_PER_FRAME {
-            let Ok((index, gen, frame)) = self.filmstrip.result_rx.try_recv() else {
+            let Ok((index, gen_epoch, frame)) = self.filmstrip.result_rx.try_recv() else {
                 break;
             };
-            if gen != self.filmstrip.generation {
+            if gen_epoch != self.filmstrip.generation {
                 continue;
             }
             self.filmstrip.pending.remove(&index);
@@ -240,7 +240,7 @@ impl super::DedicatedImageViewerApp {
         }
 
         let tx = self.filmstrip.result_tx.clone();
-        let gen = self.filmstrip.generation;
+        let gen_epoch = self.filmstrip.generation;
         rayon::spawn(move || {
             let paths: Vec<PathBuf> = requests.iter().map(|(_, path)| path.clone()).collect();
             let frames =
@@ -248,7 +248,7 @@ impl super::DedicatedImageViewerApp {
 
             for ((idx, path), frame) in requests.into_iter().zip(frames) {
                 let frame = load_filmstrip_frame(&path, frame);
-                let _ = tx.try_send((idx, gen, frame));
+                let _ = tx.try_send((idx, gen_epoch, frame));
             }
         });
     }

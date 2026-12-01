@@ -18,7 +18,7 @@ pub struct ProcessKernelResources {
 const GR_GDIOBJECTS: u32 = 0;
 const GR_USEROBJECTS: u32 = 1;
 
-extern "system" {
+unsafe extern "system" {
     fn GetGuiResources(hprocess: *mut core::ffi::c_void, uiflags: u32) -> u32;
 }
 

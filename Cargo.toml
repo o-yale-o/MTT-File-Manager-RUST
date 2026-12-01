@@ -1,4 +1,4 @@
-[workspace]
+﻿[workspace]
 members = [
     ".",
     "crates/mtt-search-protocol",
@@ -22,7 +22,7 @@ name = "mtt-file-manager"
 default-run = "mtt-file-manager"
 version.workspace = true
 rust-version.workspace = true
-edition = "2021"
+edition = "2024"
 
 [dependencies]
 eframe = { version = "0.35", features = ["persistence", "wgpu", "glow"] }
@@ -62,7 +62,7 @@ egui_commonmark = { version = "=0.24.0", default-features = false, features = ["
 # SVG rasterization matching egui_extras 0.35 (its internal usvg version), for RemoteSvgLoader
 usvg_045 = { package = "usvg", version = "0.45", default-features = false, features = ["text"] }
 fontdb_sys = { package = "fontdb", version = "0.23", features = ["fs", "memmap"] }
-# Syntax highlighting for the plain-text preview — same feature set as MadEdit
+# Syntax highlighting for the plain-text preview 鈥?same feature set as MadEdit
 syntect = { version = "5.3", default-features = false, features = ["default-syntaxes", "default-themes", "regex-onig", "yaml-load", "plist-load"] }
 # Direct downloads for remote SVG previews (3.x reads env proxy by default)
 ureq = "3.5"

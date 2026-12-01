@@ -163,18 +163,18 @@ impl PriorityThumbnailQueue {
     pub fn push(
         &self,
         path: PathBuf,
-        gen: usize,
+        gen_epoch: usize,
         request_size: u32,
         priority: IOPriority,
         modified: u64,
     ) {
-        self.push_with_epoch(path, gen, request_size, priority, modified, 0);
+        self.push_with_epoch(path, gen_epoch, request_size, priority, modified, 0);
     }
 
     pub fn push_with_epoch(
         &self,
         path: PathBuf,
-        gen: usize,
+        gen_epoch: usize,
         request_size: u32,
         priority: IOPriority,
         modified: u64,
@@ -182,7 +182,7 @@ impl PriorityThumbnailQueue {
     ) {
         self.push_with_index_and_epoch(
             path,
-            gen,
+            gen_epoch,
             request_size,
             priority,
             None,
@@ -194,7 +194,7 @@ impl PriorityThumbnailQueue {
     pub fn push_with_index(
         &self,
         path: PathBuf,
-        gen: usize,
+        gen_epoch: usize,
         request_size: u32,
         priority: IOPriority,
         directory_index: Option<usize>,
@@ -202,7 +202,7 @@ impl PriorityThumbnailQueue {
     ) {
         self.push_with_index_and_epoch(
             path,
-            gen,
+            gen_epoch,
             request_size,
             priority,
             directory_index,
@@ -215,7 +215,7 @@ impl PriorityThumbnailQueue {
     pub fn push_with_index_and_epoch(
         &self,
         path: PathBuf,
-        gen: usize,
+        gen_epoch: usize,
         request_size: u32,
         priority: IOPriority,
         directory_index: Option<usize>,
@@ -224,7 +224,7 @@ impl PriorityThumbnailQueue {
     ) {
         self.push_with_index_and_source(
             path,
-            gen,
+            gen_epoch,
             request_size,
             priority,
             directory_index,
@@ -238,7 +238,7 @@ impl PriorityThumbnailQueue {
     pub fn push_bulk_scan(
         &self,
         path: PathBuf,
-        gen: usize,
+        gen_epoch: usize,
         request_size: u32,
         priority: IOPriority,
         modified: u64,
@@ -246,7 +246,7 @@ impl PriorityThumbnailQueue {
     ) {
         self.push_with_index_and_source(
             path,
-            gen,
+            gen_epoch,
             request_size,
             priority,
             None,
@@ -260,7 +260,7 @@ impl PriorityThumbnailQueue {
     pub fn promote_pending_to_interactive(
         &self,
         path: &Path,
-        gen: usize,
+        gen_epoch: usize,
         request_size: u32,
         directory_index: usize,
         modified: u64,
@@ -286,7 +286,7 @@ impl PriorityThumbnailQueue {
                 let existing = &mut items[existing_index];
                 existing.priority = IOPriority::Interactive;
                 existing.size = existing.size.max(request_size);
-                existing.generation = existing.generation.max(gen);
+                existing.generation = existing.generation.max(gen_epoch);
                 existing.directory_index = Some(directory_index);
                 if modified > 0 && (existing.modified == 0 || modified > existing.modified) {
                     existing.modified = modified;
@@ -327,7 +327,7 @@ impl PriorityThumbnailQueue {
     fn push_with_index_and_source(
         &self,
         path: PathBuf,
-        gen: usize,
+        gen_epoch: usize,
         request_size: u32,
         priority: IOPriority,
         directory_index: Option<usize>,
@@ -365,7 +365,7 @@ impl PriorityThumbnailQueue {
             }
             let request = ThumbnailRequest {
                 path: path.clone(),
-                generation: gen,
+                generation: gen_epoch,
                 size: request_size,
                 request_epoch,
                 priority,
@@ -1108,10 +1108,10 @@ mod tests {
 
         assert!(queue.promote_pending_to_interactive(&selected_path, 2, 512, 0, 123, 0));
 
-        let (path, gen, size, _, priority, modified, source, track_bulk_progress, bulk_session) =
+        let (path, gen_epoch, size, _, priority, modified, source, track_bulk_progress, bulk_session) =
             queue.pop().unwrap();
         assert_eq!(path, selected_path);
-        assert_eq!(gen, 2);
+        assert_eq!(gen_epoch, 2);
         assert_eq!(size, 512);
         assert_eq!(priority, IOPriority::Interactive);
         assert_eq!(modified, 123);

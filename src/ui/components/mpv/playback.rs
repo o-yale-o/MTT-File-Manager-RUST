@@ -130,7 +130,7 @@ pub fn set_audio_track(
         }
     }
     // Invalidate cache so it will be refreshed
-    if let Some((ref mut audio, _)) = cached_tracks {
+    if let Some((audio, _)) = cached_tracks {
         for track in audio {
             track.selected = track.id == id;
         }
@@ -154,7 +154,7 @@ pub fn set_subtitle_track(
         }
     }
     // Update cache
-    if let Some((_, ref mut subs)) = cached_tracks {
+    if let Some((_, subs)) = cached_tracks {
         for track in subs {
             track.selected = track.id == id;
         }
