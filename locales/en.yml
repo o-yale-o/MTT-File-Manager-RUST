@@ -1723,6 +1723,6 @@ favorites:
   no_current_folder: "The current location is not a folder"
   no_open_tabs: "There are no tabs to add"
   missing_removed: "This folder no longer exists and was removed from Quick Open"
-  group_open_failed: "Could not open the group folders (tab limit reached?); current tabs kept"
+  group_open_failed: "Could not open the group folders (an interaction is still active, or the tab limit was reached); current tabs kept"
   group_no_room: "Too many pinned tabs to fit this group; current tabs kept"
   group_too_large: "The group has %{count} folders, above the tab limit of %{max}"

@@ -38,6 +38,10 @@ impl ImageViewerApp {
 
     pub(crate) fn open_location_in_new_tab(&mut self, panel: ActivePanel, path: &str) {
         if self.tab_navigation_blocked() {
+            log::warn!(
+                "[TABS] single-path open refused ({path}), navigation blocked by: {:?}",
+                self.navigation_block_flags()
+            );
             return;
         }
         let ctrl = self.ui_ctx.input(|input| input.modifiers.ctrl);
@@ -47,7 +51,14 @@ impl ImageViewerApp {
     /// Opens saved folder-group paths as new tabs in the main tab strip,
     /// keeping the currently active tab focused.
     pub(crate) fn open_paths_in_main_tabs(&mut self, paths: &[String]) {
-        if paths.is_empty() || self.tab_navigation_blocked() {
+        if paths.is_empty() {
+            return;
+        }
+        if self.tab_navigation_blocked() {
+            log::warn!(
+                "[TABS] batch open refused, navigation blocked by: {:?}",
+                self.navigation_block_flags()
+            );
             return;
         }
         self.open_main_tabs(paths, false);
@@ -62,16 +73,48 @@ impl ImageViewerApp {
     }
 
     pub(crate) fn tab_navigation_blocked(&self) -> bool {
-        self.navigation_state.show_settings_window
-            || self.folder_export.is_some()
-            || self.global_search.active
-            || self.context_menu.is_open
-            || self.show_tag_manager
-            || self.batch_rename_state.is_some()
-            || self.renaming_state.is_some()
-            || self.sidebar_renaming.is_some()
-            || self.sidebar_folder_rename.is_some()
-            || self.is_item_dragging
-            || self.file_panel_input_blocked_by_drag_move_confirmation()
+        !self.navigation_block_flags().is_empty()
+    }
+
+    /// Names every flag currently blocking tab navigation. Used both for the
+    /// boolean check and for diagnostics: when an open action is refused, the
+    /// real blocker is logged instead of the user being told the tab limit was
+    /// reached (a stale drag/rename/menu flag used to masquerade as that).
+    pub(crate) fn navigation_block_flags(&self) -> Vec<&'static str> {
+        let mut flags = Vec::new();
+        if self.navigation_state.show_settings_window {
+            flags.push("settings_window");
+        }
+        if self.folder_export.is_some() {
+            flags.push("folder_export");
+        }
+        if self.global_search.active {
+            flags.push("global_search");
+        }
+        if self.context_menu.is_open {
+            flags.push("context_menu");
+        }
+        if self.show_tag_manager {
+            flags.push("tag_manager");
+        }
+        if self.batch_rename_state.is_some() {
+            flags.push("batch_rename");
+        }
+        if self.renaming_state.is_some() {
+            flags.push("renaming");
+        }
+        if self.sidebar_renaming.is_some() {
+            flags.push("sidebar_renaming");
+        }
+        if self.sidebar_folder_rename.is_some() {
+            flags.push("sidebar_folder_rename");
+        }
+        if self.is_item_dragging {
+            flags.push("item_dragging");
+        }
+        if self.file_panel_input_blocked_by_drag_move_confirmation() {
+            flags.push("drag_move_confirmation");
+        }
+        flags
     }
 }

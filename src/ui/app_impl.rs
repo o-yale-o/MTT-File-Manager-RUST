@@ -783,6 +783,30 @@ impl eframe::App for ImageViewerApp {
             self.cancel_item_drag();
         }
 
+        // Watchdog: a live drag whose primary button is already up, with no
+        // release event this frame, means the release frame was missed (e.g.
+        // the button came up over another window). Without this the stale
+        // `is_item_dragging` flag blocks tab navigation forever — opening a
+        // saved folder group or a new tab silently failed with a misleading
+        // "tab limit reached" hint until the app was restarted.
+        if self.is_item_dragging
+            && self.pending_drag_move_confirmation.is_none()
+            && !self.file_panel_input_blocked_by_drag_move_confirmation()
+        {
+            let (primary_down, primary_released) = ctx.input(|i| {
+                (
+                    i.pointer.primary_down(),
+                    i.pointer.primary_released(),
+                )
+            });
+            if !primary_down && !primary_released {
+                log::warn!(
+                    "[DRAG] stale item drag detected (button up, no release event); cancelling"
+                );
+                self.cancel_item_drag();
+            }
+        }
+
         // Keep drag feedback on top and avoid cursor override by later widgets.
         if self.is_item_dragging
             && !self.file_panel_input_blocked_by_drag_move_confirmation()

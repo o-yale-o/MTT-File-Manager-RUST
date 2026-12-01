@@ -1714,6 +1714,6 @@ favorites:
   no_current_folder: "当前不是可收藏的文件夹"
   no_open_tabs: "没有可添加的标签页"
   missing_removed: "该文件夹已不存在，已从快速打开中自动移除"
-  group_open_failed: "未能打开分组内文件夹（可能已达标签页上限），已保留当前标签页"
+  group_open_failed: "未能打开分组内文件夹（界面操作未结束或已达标签上限），已保留当前标签页"
   group_no_room: "固定标签页过多，剩余空间放不下该分组，已保留当前标签页"
   group_too_large: "分组内有 %{count} 个文件夹，超过标签页上限 %{max}，无法打开"
