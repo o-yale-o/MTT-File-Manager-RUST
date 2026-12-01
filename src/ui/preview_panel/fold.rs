@@ -61,6 +61,9 @@ pub fn fold_kind(name: &str) -> Option<FoldKind> {
     match name {
         "Python" => return Some(FoldKind::Indent),
         "PowerShell" => return Some(FoldKind::Braces(CommentStyle::PowerShell)),
+        // Shell 腳本（*.sh → Bourne Again Shell (bash)）以 `{ … }` 區塊摺疊；
+        // `#` 行註解與 PowerShell 慣例一致，沿用同一掃描樣式。
+        "Shell" | "Bourne Again Shell (bash)" => return Some(FoldKind::Braces(CommentStyle::PowerShell)),
         // INI files and ztr 壓縮配置檔（*.ztrtoml，顯示類型 ztr）都是 `[section]` 鍵值結構。
         "INI" | "ztr" => return Some(FoldKind::Sections),
         "C" | "C++" | "C#" | "Java" | "JavaScript" | "TypeScript" | "Go" | "Rust" | "PHP"
@@ -341,16 +344,16 @@ pub fn detect_indent_folds(lines: &[String]) -> Vec<FoldRange> {
         if is_comment {
             let start = run.map_or(i, |(start, _)| start);
             run = Some((start, i));
-        } else if let Some((start, last)) = run.take() {
-            if last > start {
-                out.push(FoldRange::new(start, last));
-            }
-        }
-    }
-    if let Some((start, last)) = run {
-        if last > start {
+        } else if let Some((start, last)) = run.take()
+            && last > start
+        {
             out.push(FoldRange::new(start, last));
         }
+    }
+    if let Some((start, last)) = run
+        && last > start
+    {
+        out.push(FoldRange::new(start, last));
     }
     // 多行 `[ … ]` 陣列字面值：一行結束時仍有未閉合的 `[`，折到閉合的那一行。
     out.extend(detect_bracket_blocks(lines));
@@ -552,10 +555,10 @@ pub fn detect_bracket_blocks(lines: &[String]) -> Vec<FoldRange> {
             if header.is_none() {
                 header = Some(line_no);
             }
-        } else if let Some(start) = header.take() {
-            if line_no > start {
-                out.push(FoldRange::new(start, line_no));
-            }
+        } else if let Some(start) = header.take()
+            && line_no > start
+        {
+            out.push(FoldRange::new(start, line_no));
         }
     }
     out
@@ -635,18 +638,10 @@ fn scan(lines: &[String], style: CommentStyle) -> (Vec<FoldRange>, Vec<FoldRange
             if line.trim_start().starts_with(&format!("{quote}@")) {
                 here = None;
             }
-            let run = match (run_start.take(), run_last.take()) {
-                (Some(start), Some(last)) => Some((start, last)),
-                (a, b) => {
-                    run_start = a;
-                    run_last = b;
-                    None
-                }
-            };
-            if let Some((start, last)) = run {
-                if last > start {
-                    comments.push(FoldRange::new(start, last));
-                }
+            if let (Some(start), Some(last)) = (run_start.take(), run_last.take())
+                && last > start
+            {
+                comments.push(FoldRange::new(start, last));
             }
             continue;
         }
@@ -679,10 +674,10 @@ fn scan(lines: &[String], style: CommentStyle) -> (Vec<FoldRange>, Vec<FoldRange
                 if closes {
                     chars.next();
                     in_block_comment = false;
-                    if let Some(header) = block_open.take() {
-                        if line_no > header {
-                            comments.push(FoldRange::new(header, line_no));
-                        }
+                    if let Some(header) = block_open.take()
+                        && line_no > header
+                    {
+                        comments.push(FoldRange::new(header, line_no));
                     }
                 }
                 continue;
@@ -780,10 +775,10 @@ fn scan(lines: &[String], style: CommentStyle) -> (Vec<FoldRange>, Vec<FoldRange
                 }
                 '}' => {
                     first_nonspace = false;
-                    if let Some(header) = open.pop() {
-                        if line_no > header {
-                            braces.push(FoldRange::new(header, line_no));
-                        }
+                    if let Some(header) = open.pop()
+                        && line_no > header
+                    {
+                        braces.push(FoldRange::new(header, line_no));
                     }
                 }
                 '[' => {
@@ -792,10 +787,10 @@ fn scan(lines: &[String], style: CommentStyle) -> (Vec<FoldRange>, Vec<FoldRange
                 }
                 ']' => {
                     first_nonspace = false;
-                    if let Some(header) = open_brk.pop() {
-                        if line_no > header {
-                            brackets.push(FoldRange::new(header, line_no));
-                        }
+                    if let Some(header) = open_brk.pop()
+                        && line_no > header
+                    {
+                        brackets.push(FoldRange::new(header, line_no));
                     }
                 }
                 c if c.is_whitespace() => {}
@@ -807,26 +802,16 @@ fn scan(lines: &[String], style: CommentStyle) -> (Vec<FoldRange>, Vec<FoldRange
         if starts_line_comment {
             run_start.get_or_insert(line_no);
             run_last = Some(line_no);
-        } else {
-            let run = match (run_start.take(), run_last.take()) {
-                (Some(start), Some(last)) => Some((start, last)),
-                (a, b) => {
-                    run_start = a;
-                    run_last = b;
-                    None
-                }
-            };
-            if let Some((start, last)) = run {
-                if last > start {
-                    comments.push(FoldRange::new(start, last));
-                }
-            }
-        }
-    }
-    if let (Some(start), Some(last)) = (run_start, run_last) {
-        if last > start {
+        } else if let (Some(start), Some(last)) = (run_start.take(), run_last.take())
+            && last > start
+        {
             comments.push(FoldRange::new(start, last));
         }
+    }
+    if let (Some(start), Some(last)) = (run_start, run_last)
+        && last > start
+    {
+        comments.push(FoldRange::new(start, last));
     }
     (braces, brackets, comments)
 }
@@ -1142,8 +1127,25 @@ mod tests {
     }
 
     #[test]
+    fn test_shell_brace_folds() {
+        // 函式與 `{ }` 區塊摺疊；`${var}}` 展開與 `#` 註解中的 `{` 不開摺疊
+        let src = lines(
+            "deploy() {\n  cp a b\n  if [ -f x ]; then\n    rm x\n  fi\n}\nfoo=${bar}\n# stray { comment\n",
+        );
+        let expected = [FoldRange::new(0, 5)];
+        for syntax in ["Shell", "Bourne Again Shell (bash)"] {
+            let mut model = FoldModel::default();
+            model.refresh(&src, syntax, 1);
+            assert_eq!(model.candidates(), expected.as_slice(), "{syntax} folds braces");
+        }
+        // 單引號/雙引號字串中的括號被忽略（如 awk '…{…}…'）
+        let src = lines("awk '{ print $1 }' f\nrun() {\ntrue\n}\n");
+        assert_eq!(detect_folds_with(&src, CommentStyle::PowerShell), vec![FoldRange::new(1, 3)]);
+    }
+
+    #[test]
     fn test_foldable_syntax_list() {
-        for name in ["C", "C++", "C#", "Java", "JavaScript", "Go", "Rust", "PHP", "Squirrel", "JSON", "Python", "PowerShell", "INI", "ztr", "XML", "HTML"] {
+        for name in ["C", "C++", "C#", "Java", "JavaScript", "Go", "Rust", "PHP", "Squirrel", "JSON", "Python", "PowerShell", "INI", "ztr", "XML", "HTML", "Shell", "Bourne Again Shell (bash)"] {
             assert!(is_foldable_syntax(name), "{name}");
         }
         for name in ["Markdown", "Plain Text", "YAML"] {
