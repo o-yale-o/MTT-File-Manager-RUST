@@ -66,6 +66,8 @@ pub(crate) struct SharedText {
     pub truncated: bool,
     pub error: Option<String>,
     pub virtual_lines: Option<Arc<VirtualLines>>,
+    /// File size in bytes when it was read (gates full-file highlighting).
+    pub total_size: u64,
 }
 
 /// Load (with per-path cache) the displayable text of `path`.
@@ -78,6 +80,7 @@ pub(crate) fn cached_text(ctx: &egui::Context, path: &StdPath) -> SharedText {
                 truncated: hit.truncated,
                 error: hit.error.clone(),
                 virtual_lines: hit.virtual_lines.clone(),
+                total_size: hit.total_size,
             };
         }
         let loaded: Arc<CachedText> = Arc::new(load_text(path));
@@ -86,6 +89,7 @@ pub(crate) fn cached_text(ctx: &egui::Context, path: &StdPath) -> SharedText {
             truncated: loaded.truncated,
             error: loaded.error.clone(),
             virtual_lines: loaded.virtual_lines.clone(),
+            total_size: loaded.total_size,
         };
         d.insert_temp(id, loaded);
         shared
@@ -154,61 +158,56 @@ pub fn render_text_preview(ui: &mut egui::Ui, path: &StdPath) {
         .show(ui, |ui| {
             // Fixed viewport with NO soft wrap: every file line stays exactly
             // one visual line; long lines are reached by horizontal scrolling.
-            if let Some(virt) = cached.virtual_lines.clone() {
-                // Big file: render only the visible lines (MadEdit-style
-                // virtualization — file size no longer matters).
-                render_virtual_text(ui, path, &text, &virt, text_color);
+            // Every file goes through the per-line virtualized renderer (small
+            // files too): the layout cost stays the same, but it enables the
+            // line-number gutter (and later code folding) for every size.
+            // Line indices MUST be built on the SAME text that gets rendered:
+            // tab expansion changes byte lengths, so the raw-text index would
+            // slice mid-character (crash on CJK files containing tabs).
+            let (text, virt) = cached_expanded_with_lines(ui.ctx(), path, &text);
+            // Highlight small files only; huge files stay plain (same rule as
+            // before) so a 100 MB log never runs a full syntect pass.
+            let jobs = if cached.total_size <= VIRTUAL_THRESHOLD_BYTES as u64 {
+                highlighted_jobs(ui.ctx(), path, &text, dark_mode)
             } else {
-                // Small file: expand tabs once per path and cache, then render
-                // the whole text (highlighted or plain) as one widget.
-                let text = cached_expanded_text(ui.ctx(), path, &text);
-                let highlighted = highlighted_job(ui.ctx(), path, &text, dark_mode);
-                egui::ScrollArea::both()
-                    .id_salt(("text_preview_scroll", path.as_os_str()))
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        if let Some(job) = highlighted.as_ref() {
-                            // syntect colors carry the text color; TextFormat's
-                            // font_id keeps the monospace look.
-                            let text_widget = egui::WidgetText::from(job.clone());
-                            ui.add(egui::Label::new(text_widget).extend().selectable(true));
-                        } else {
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(&*text)
-                                        .monospace()
-                                        .size(PREVIEW_FONT_SIZE),
-                                )
-                                .extend()
-                                .selectable(true),
-                            );
-                        }
-                    });
-            }
+                None
+            };
+            render_virtual_text(ui, path, &text, &virt, jobs.as_deref().map(Vec::as_slice), text_color);
         });
 }
 
-/// Tab-expanded copy of the cached text, cached per path (the expansion is
-/// deterministic, so it only runs on first render of each file).
-fn cached_expanded_text(ctx: &egui::Context, path: &StdPath, text: &str) -> Arc<String> {
-    let id = egui::Id::new("text_preview_expanded").with(path.as_os_str());
+/// Tab-expanded copy of the cached text plus its line index, cached per path.
+/// Both derive from the SAME string: the index offsets are byte positions into
+/// the expanded text, so they must never be mixed with the raw text.
+fn cached_expanded_with_lines(
+    ctx: &egui::Context,
+    path: &StdPath,
+    text: &str,
+) -> (Arc<String>, Arc<VirtualLines>) {
+    let id = egui::Id::new("text_preview_expanded_lines").with(path.as_os_str());
     ctx.data_mut(|d| {
-        if let Some(hit) = d.get_temp::<Arc<String>>(id) {
-            return hit;
+        if let Some(hit) = d.get_temp::<Arc<(Arc<String>, Arc<VirtualLines>)>>(id) {
+            return (hit.0.clone(), hit.1.clone());
         }
         let expanded: Arc<String> = Arc::new(expand_tabs(text));
-        d.insert_temp(id, expanded.clone());
-        expanded
+        let lines: Arc<VirtualLines> = Arc::new(build_virtual_lines(&expanded));
+        let pair: Arc<(Arc<String>, Arc<VirtualLines>)> =
+            Arc::new((expanded.clone(), lines.clone()));
+        d.insert_temp(id, pair);
+        (expanded, lines)
     })
 }
 
-/// Virtualized viewer for big files: reserves the full scroll extent, then
-/// lays out only the lines currently inside the viewport each frame.
+/// Per-line virtualized renderer for every file (MadEdit-style): reserves the
+/// full scroll extent, then lays out only the lines currently inside the
+/// viewport each frame. A fixed line-number gutter stays pinned to the left
+/// edge while the text scrolls underneath it.
 fn render_virtual_text(
     ui: &mut egui::Ui,
     path: &StdPath,
     text: &str,
     virt: &VirtualLines,
+    jobs: Option<&[Arc<egui::Galley>]>,
     text_color: egui::Color32,
 ) {
     // Fixed size: the preview always renders at PREVIEW_FONT_SIZE regardless
@@ -217,9 +216,12 @@ fn render_virtual_text(
     let row_h = ui.fonts_mut(|f| f.row_height(&font_id)) + 4.0;
 
     let line_count = virt.offsets.len().saturating_sub(1);
+    let char_w = ui.fonts_mut(|f| f.glyph_width(&font_id, 'W').max(1.0));
+    // Gutter width: right-aligned numbers padded to the widest line number.
+    let gutter_digits = if line_count == 0 { 1 } else { line_count.to_string().len() };
+    let gutter_w = (gutter_digits as f32 * char_w + 14.0).max(30.0);
     let content_w = ui.available_width().max(
-        (virt.max_line_chars as f32)
-            * ui.fonts_mut(|f| f.glyph_width(&font_id, 'W').max(1.0)),
+        (virt.max_line_chars as f32) * char_w,
     );
 
     egui::ScrollArea::both()
@@ -227,7 +229,7 @@ fn render_virtual_text(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             let (content_rect, _) = ui.allocate_exact_size(
-                egui::vec2(content_w, row_h * line_count as f32),
+                egui::vec2(content_w + gutter_w, row_h * line_count as f32),
                 egui::Sense::hover(),
             );
             let clip = ui.clip_rect();
@@ -235,6 +237,15 @@ fn render_virtual_text(
             let last = (((clip.bottom() - content_rect.top()) / row_h).ceil() as usize + 1)
                 .min(line_count);
 
+            // Gutter strip pinned to the clip's left edge (does NOT scroll
+            // horizontally). Painted AFTER the text so scrolled content slides
+            // underneath it, never over the numbers.
+            let gutter_bg = egui::Rect::from_min_size(
+                egui::pos2(clip.left(), clip.top()),
+                egui::vec2(gutter_w, clip.height()),
+            )
+            .intersect(content_rect);
+            let painter = ui.painter();
             for i in first..last {
                 let start = virt.offsets[i] as usize;
                 let end = virt.offsets[i + 1] as usize;
@@ -249,30 +260,65 @@ fn render_virtual_text(
                 } else {
                     line
                 };
-                let galley = ui.painter().layout_no_wrap(
-                    line.to_owned(),
-                    font_id.clone(),
-                    text_color,
+                let top = content_rect.top() + i as f32 * row_h;
+                if let Some(job) = jobs.and_then(|jobs| jobs.get(i)) {
+                    painter.galley(
+                        egui::pos2(content_rect.left() + gutter_w, top),
+                        job.clone(),
+                        text_color,
+                    );
+                } else {
+                    let galley = painter.layout_no_wrap(
+                        line.to_owned(),
+                        font_id.clone(),
+                        text_color,
+                    );
+                    painter.galley(
+                        egui::pos2(content_rect.left() + gutter_w, top),
+                        galley,
+                        text_color,
+                    );
+                }
+            }
+            if !gutter_bg.is_negative() {
+                painter.rect_filled(gutter_bg, 0.0, text_color.gamma_multiply(0.06));
+                painter.line_segment(
+                    [
+                        egui::pos2(gutter_bg.right(), gutter_bg.top()),
+                        egui::pos2(gutter_bg.right(), gutter_bg.bottom()),
+                    ],
+                    egui::Stroke::new(1.0, text_color.gamma_multiply(0.2)),
                 );
-                ui.painter().galley(
-                    egui::pos2(content_rect.left(), content_rect.top() + i as f32 * row_h),
-                    galley,
-                    text_color,
-                );
+                for i in first..last {
+                    let top = content_rect.top() + i as f32 * row_h;
+                    let num_galley = painter.layout_no_wrap(
+                        (i + 1).to_string(),
+                        font_id.clone(),
+                        text_color.gamma_multiply(0.65),
+                    );
+                    let num_w = num_galley.size().x;
+                    painter.galley(
+                        egui::pos2(gutter_bg.right() - 8.0 - num_w, top),
+                        num_galley,
+                        text_color,
+                    );
+                }
             }
         });
 }
 
 // == Syntax highlighting (syntect) 閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓
 
-/// Highlighted galley job, cached per path. `None` = no matching syntax.
+/// Highlighted galley job per line, cached per path. `None` = no matching
+/// syntax (plain rendering). One `LayoutJob` per line lets the virtualized
+/// renderer paint only the visible lines while keeping syntect coloring.
 #[allow(clippy::type_complexity)]
-fn highlighted_job(
+fn highlighted_jobs(
     ctx: &egui::Context,
     path: &StdPath,
     text: &str,
     dark_mode: bool,
-) -> Option<Arc<egui::text::LayoutJob>> {
+) -> Option<Arc<Vec<Arc<egui::Galley>>>> {
     // Dotfile-aware extension (mod.rs): `.gitignore` → "gitignore", etc.
     let ext = super::preview_ext(path);
     let id = egui::Id::new("text_highlight_cache")
@@ -280,28 +326,36 @@ fn highlighted_job(
         .with(ext.as_str())
         .with(dark_mode);
 
-    let cached = ctx.data_mut(|d| {
-        let hit = d.get_temp::<Arc<egui::text::LayoutJob>>(id);
-        if hit.is_some() {
-            hit
-        } else {
-            let built = build_highlight_job(text, &ext, dark_mode).map(Arc::new);
-            if let Some(job) = &built {
-                d.insert_temp(id, job.clone());
-            }
-            built
-        }
+    // NOTE: never nest `ctx.fonts_mut` inside `ctx.data_mut` (or vice versa):
+    // both take egui's inner write lock, so nesting deadlocks the UI thread.
+    // Sequence them instead: read cache → build → lay out → write cache.
+    let cache_hit = ctx.data_mut(|d| d.get_temp::<Arc<Vec<Arc<egui::Galley>>>>(id));
+    if let Some(hit) = cache_hit {
+        return Some(hit);
+    }
+    let built = build_highlight_jobs(text, &ext, dark_mode).map(|jobs| {
+        // Lay out every line job in ONE fonts lock acquisition (per-line
+        // acquisitions would churn the lock thousands of times on big files).
+        Arc::new(ctx.fonts_mut(|fonts| {
+            jobs.into_iter()
+                .map(|job| fonts.layout_job(Arc::unwrap_or_clone(job)))
+                .collect::<Vec<Arc<egui::Galley>>>()
+        }))
     });
-    cached
+    if let Some(jobs) = &built {
+        let jobs = jobs.clone();
+        ctx.data_mut(|d| d.insert_temp(id, jobs));
+    }
+    built
 }
 
-/// Build a colored `LayoutJob` for `text` using syntect's default theme sets.
-/// Returns `None` when no syntax definition matches the extension.
-fn build_highlight_job(
+/// Build one colored `LayoutJob` per line using syntect's default theme sets.
+/// Returns `None` when no syntax definition matches (extension or content).
+fn build_highlight_jobs(
     text: &str,
     ext: &str,
     dark_mode: bool,
-) -> Option<egui::text::LayoutJob> {
+) -> Option<Vec<Arc<egui::text::LayoutJob>>> {
     use syntect::easy::HighlightLines;
     use syntect::highlighting::{Theme, ThemeSet};
     use syntect::parsing::SyntaxSet;
@@ -353,15 +407,16 @@ fn build_highlight_job(
         .or_else(|| detect_syntax_by_content(text, syntax_set))?;
 
     let mut highlighter = HighlightLines::new(syntax, theme);
-    let mut job = egui::text::LayoutJob::default();
+    let mut jobs = Vec::new();
     let font_id = egui::FontId::monospace(PREVIEW_FONT_SIZE);
 
     for line in syntect::util::LinesWithEndings::from(text) {
         let ranges = highlighter
             .highlight_line(line, syntax_set)
             .ok()?;
+        let mut job = egui::text::LayoutJob::default();
         for (style, chunk) in ranges {
-            // Strip trailing newline chunk text to keep galley tidy per line.
+            // Strip trailing newline chunk text to keep the galley tidy.
             let chunk = chunk.trim_end_matches(['\r', '\n']);
             if chunk.is_empty() {
                 continue;
@@ -380,10 +435,9 @@ fn build_highlight_job(
                 },
             );
         }
-        // Re-add the newline the chunk trimming removed.
-        job.append("\n", 0.0, egui::TextFormat { font_id: font_id.clone(), ..Default::default() });
+        jobs.push(Arc::new(job));
     }
-    Some(job)
+    Some(jobs)
 }
 
 /// Content sniffing for files whose extension gave no syntax match: pick a
@@ -557,11 +611,10 @@ fn load_text(path: &StdPath) -> CachedText {
             // LF, and replace any other control characters with a space so no
             // raw control glyphs ever reach the screen.
             let text = sanitize_for_display(&text);
-            let virtual_lines = if total_size as usize > VIRTUAL_THRESHOLD_BYTES {
-                Some(Arc::new(build_virtual_lines(&text)))
-            } else {
-                None
-            };
+            // Every file renders through the per-line path (line-number
+            // gutter), so build the line index regardless of size. The O(n)
+            // scan is cheap — a 2 MB file indexes in well under a millisecond.
+            let virtual_lines = Some(Arc::new(build_virtual_lines(&text)));
             CachedText {
                 text: Arc::new(text),
                 total_size,
@@ -832,13 +885,14 @@ mod makefile_tests {
                 .unwrap_or_else(|| format!("<none:{ext}>"));
             assert_eq!(syntax, "Makefile", "ext {ext}");
         }
-        // Full extensionless highlight job builds without error.
-        let job = super::build_highlight_job(
+        // Full extensionless highlight job set builds without error.
+        let jobs = super::build_highlight_jobs(
             "CC = gcc\n\nall: app\n\n# comment\napp: main.o\n\t$(CC) -o $@ $<\n",
             "makefile",
             true,
         );
-        assert!(job.is_some(), "makefile highlight job must build");
+        assert!(jobs.is_some(), "makefile highlight jobs must build");
+        assert_eq!(jobs.as_ref().unwrap().len(), 7, "one job per line");
     }
 }
 
@@ -906,13 +960,14 @@ mod content_syntax_detection_tests {
     }
 
     #[test]
-    fn full_highlight_job_uses_sniffed_syntax() {
-        // End-to-end: an extension no grammar knows still gets a highlight job.
-        let job = super::build_highlight_job(
+    fn full_highlight_jobs_use_sniffed_syntax() {
+        // End-to-end: an extension no grammar knows still gets highlight jobs.
+        let jobs = super::build_highlight_jobs(
             "<mxfile host=\"app.diagrams.net\"><diagram/></mxfile>",
             "drawio",
             true,
         );
-        assert!(job.is_some(), ".drawio must highlight as XML via content sniffing");
+        assert!(jobs.is_some(), ".drawio must highlight as XML via content sniffing");
+        assert_eq!(jobs.as_ref().unwrap().len(), 1);
     }
 }
