@@ -728,6 +728,32 @@ fn target_is_group(target: &FavoritesRenameTarget, group_id: i64) -> bool {
     matches!(target, FavoritesRenameTarget::Group(id) if *id == group_id)
 }
 
+/// Windows Explorer's expand chevron redrawn as a vector: a small open V
+/// (pointing down when expanded, right when collapsed). Sharper and cleaner
+/// than the ▾/▸ font glyphs, which look soft at small sizes.
+fn paint_explorer_chevron(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    expanded: bool,
+    color: egui::Color32,
+) {
+    let stroke = egui::Stroke::new(1.4, color);
+    let points: Vec<egui::Pos2> = if expanded {
+        vec![
+            egui::pos2(center.x - 3.5, center.y - 1.5),
+            egui::pos2(center.x, center.y + 2.0),
+            egui::pos2(center.x + 3.5, center.y - 1.5),
+        ]
+    } else {
+        vec![
+            egui::pos2(center.x - 1.5, center.y - 3.5),
+            egui::pos2(center.x + 2.0, center.y),
+            egui::pos2(center.x - 1.5, center.y + 3.5),
+        ]
+    };
+    painter.add(egui::epaint::Shape::line(points, stroke));
+}
+
 /// Paint the insertion line at the top or bottom edge of the row under the
 /// dragged pointer and return whether the drop inserts *after* that row.
 /// MFC tree semantics: only the expand/collapse arrow zone (left `indent` px
@@ -890,13 +916,28 @@ fn row(
         let font = egui::FontId::proportional(12.5);
         let mut cursor_x = rect.left() + indent + 4.0;
         if let Some(expanded) = expandable {
-            ui.painter().text(
-                egui::pos2(cursor_x + 5.0, rect.center().y),
-                egui::Align2::CENTER_CENTER,
-                if expanded { "▾" } else { "▸" },
-                egui::FontId::proportional(10.0),
-                weak,
+            // Explorer-style chevron: a sharp vector V (not a font glyph),
+            // brightened on hover with a subtle pill behind it, mirroring
+            // Windows Explorer's expand arrows.
+            let zone = egui::Rect::from_min_max(
+                egui::pos2(rect.left() + indent, rect.top()),
+                egui::pos2(rect.left() + indent + 15.0, rect.bottom()),
             );
+            let arrow_hover = ui.rect_contains_pointer(zone);
+            let center = egui::pos2(cursor_x + 5.0, rect.center().y);
+            if arrow_hover {
+                ui.painter().rect_filled(
+                    egui::Rect::from_center_size(center, egui::vec2(15.0, ROW_HEIGHT - 8.0)),
+                    3.0,
+                    crate::ui::theme::header_active_bg(ui.ctx()),
+                );
+            }
+            let color = if arrow_hover {
+                ui.visuals().text_color()
+            } else {
+                weak
+            };
+            paint_explorer_chevron(ui.painter(), center, expanded, color);
             cursor_x += 15.0;
         }
         if folder_icon {
