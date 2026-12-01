@@ -347,7 +347,10 @@ fn build_highlight_job(
                 .iter()
                 .find(|(alias, _)| ext.eq_ignore_ascii_case(alias))
                 .and_then(|(_, name)| syntax_set.find_syntax_by_name(name))
-        })?;
+        })
+        // Unknown / no-attribution extension: sniff the content itself
+        // (`.drawio`, `.svg`, `.plist`, extensionless dumps … → XML/JSON/…).
+        .or_else(|| detect_syntax_by_content(text, syntax_set))?;
 
     let mut highlighter = HighlightLines::new(syntax, theme);
     let mut job = egui::text::LayoutJob::default();
@@ -381,6 +384,114 @@ fn build_highlight_job(
         job.append("\n", 0.0, egui::TextFormat { font_id: font_id.clone(), ..Default::default() });
     }
     Some(job)
+}
+
+/// Content sniffing for files whose extension gave no syntax match: pick a
+/// grammar from what the text actually looks like. Conservative on purpose —
+/// a wrong guess is worse than plain text — so every rule demands a strong,
+/// unambiguous signal. `.drawio`, `.svg`, `.plist`, `.config` dumps and other
+/// "no-attribution" files end up with the right highlighting.
+fn detect_syntax_by_content<'a>(
+    text: &str,
+    syntax_set: &'a syntect::parsing::SyntaxSet,
+) -> Option<&'a syntect::parsing::SyntaxReference> {
+    // Sniff only the head of the file; the decisive markers live there.
+    let sample: String = text.chars().take(4096).collect();
+    let trimmed = sample.trim_start();
+
+    // Unified/context diffs: `diff --git`, `--- a/…`, `@@ -x +y @@`.
+    if trimmed.starts_with("diff --git")
+        || trimmed.starts_with("--- a/")
+        || trimmed.starts_with("@@ -")
+    {
+        return first_syntax_by_name(syntax_set, &["Diff", "diff"]);
+    }
+
+    // XML / markup: declaration or a real tag with closing markup.
+    if trimmed.starts_with("<?xml") {
+        return first_syntax_by_name(syntax_set, &["XML", "HTML"]);
+    }
+    if trimmed.starts_with('<')
+        && trimmed[1..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '!' || c == '?')
+        && (sample.contains("</") || sample.contains("/>"))
+    {
+        // drawio/svg/plist/xaml… are all XML; XHTML/HTML mostly parse fine as
+        // HTML grammar, so prefer XML then fall back to HTML.
+        return first_syntax_by_name(syntax_set, &["XML", "HTML"]);
+    }
+
+    // JSON: brace/bracket open plus `"key":` pairs.
+    if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        if sample.contains("\":") || sample.contains("\": ") {
+            return first_syntax_by_name(syntax_set, &["JSON"]);
+        }
+    }
+
+    // Shebang scripts.
+    if let Some(rest) = trimmed.strip_prefix("#!") {
+        let lower = rest.to_ascii_lowercase();
+        if lower.contains("python") {
+            return first_syntax_by_name(syntax_set, &["Python"]);
+        }
+        if lower.contains("ruby") {
+            return first_syntax_by_name(syntax_set, &["Ruby"]);
+        }
+        if lower.contains("node") {
+            return first_syntax_by_name(syntax_set, &["JavaScript"]);
+        }
+        if lower.contains("sh") {
+            return first_syntax_by_name(syntax_set, &["Bourne Again Shell (bash)", "Shell-Unix-Generic"]);
+        }
+    }
+
+    // Windows batch: the canonical first line.
+    if trimmed.to_ascii_lowercase().starts_with("@echo off") {
+        return first_syntax_by_name(syntax_set, &["Batch File", "Batch"]);
+    }
+
+    // Markdown: ≥2 `#` heading lines, or a fenced code block.
+    let heading_lines = sample
+        .lines()
+        .filter(|line| line.starts_with('#'))
+        .count();
+    if heading_lines >= 2 || sample.contains("```") {
+        return first_syntax_by_name(syntax_set, &["Markdown"]);
+    }
+
+    // INI-style config: at least one `[section]` plus `key=value` pairs.
+    let sections = sample
+        .lines()
+        .filter(|line| {
+            let t = line.trim();
+            t.starts_with('[') && t.ends_with(']') && t.len() > 2
+        })
+        .count();
+    let key_values = sample
+        .lines()
+        .filter(|line| {
+            let t = line.trim();
+            !t.starts_with([';', '#'])
+                && matches!(t.split_once('='), Some((k, _)) if !k.is_empty() && k.len() <= 64)
+        })
+        .count();
+    if sections >= 1 && key_values >= 2 {
+        return first_syntax_by_name(syntax_set, &["INI"]);
+    }
+
+    None
+}
+
+/// Resolve the first grammar name the syntax set actually knows.
+fn first_syntax_by_name<'a>(
+    syntax_set: &'a syntect::parsing::SyntaxSet,
+    names: &[&str],
+) -> Option<&'a syntect::parsing::SyntaxReference> {
+    names
+        .iter()
+        .find_map(|name| syntax_set.find_syntax_by_name(name))
 }
 
 /// Embedded defaults + MadEdit's extra syntax definitions compiled into the
@@ -728,5 +839,80 @@ mod makefile_tests {
             true,
         );
         assert!(job.is_some(), "makefile highlight job must build");
+    }
+}
+
+#[cfg(test)]
+mod content_syntax_detection_tests {
+    fn detect(text: &str) -> Option<String> {
+        let set = super::load_syntax_set();
+        super::detect_syntax_by_content(text, &set).map(|s| s.name.clone())
+    }
+
+    #[test]
+    fn drawio_style_xml_root_sniffs_as_xml() {
+        // 内容是 XML 格式即命中 XML 语法（与扩展名无关）：
+        // .drawio 的内容以 <mxfile> 根元素开头（没有 XML 声明行）。
+        let drawio = "<mxfile host=\"app.diagrams.net\">\n  <diagram id=\"a1\" name=\"Page-1\">\n    <mxGraphModel dx=\"800\" dy=\"600\" grid=\"1\"/>\n  </diagram>\n</mxfile>\n";
+        assert_eq!(detect(drawio).as_deref(), Some("XML"));
+    }
+
+    #[test]
+    fn xml_declaration_sniffs_as_xml() {
+        assert_eq!(
+            detect("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<root/>").as_deref(),
+            Some("XML")
+        );
+    }
+
+    #[test]
+    fn json_object_sniffs_as_json() {
+        assert_eq!(
+            detect("{\n  \"name\": \"app\",\n  \"version\": 1\n}\n").as_deref(),
+            Some("JSON")
+        );
+    }
+
+    #[test]
+    fn markdown_headings_sniff_as_markdown() {
+        let md = "# Title\n\nsome text\n\n## Section\n\nmore text\n";
+        assert_eq!(detect(md).as_deref(), Some("Markdown"));
+    }
+
+    #[test]
+    fn diff_header_sniffs_as_diff() {
+        assert_eq!(
+            detect("diff --git a/src/main.rs b/src/main.rs\n--- a/src/main.rs\n").as_deref(),
+            Some("Diff")
+        );
+    }
+
+    #[test]
+    fn shebang_sniffs_as_bash() {
+        assert!(detect("#!/bin/bash\necho hi\n").is_some());
+    }
+
+    #[test]
+    fn ini_sections_sniff_as_ini() {
+        let ini = "[Settings]\nalpha=1\nbeta=two\n\n[Other]\ngamma=3\n";
+        assert_eq!(detect(ini).as_deref(), Some("INI"));
+    }
+
+    #[test]
+    fn plain_prose_sniffs_as_none() {
+        // A random letter, prose, or a brace-less text must NOT trigger XML/JSON.
+        assert_eq!(detect("hello world, this is just text.\nsecond line\n").is_some(), false);
+        assert_eq!(detect("{not json at all just braces and words}\n").is_some(), false);
+    }
+
+    #[test]
+    fn full_highlight_job_uses_sniffed_syntax() {
+        // End-to-end: an extension no grammar knows still gets a highlight job.
+        let job = super::build_highlight_job(
+            "<mxfile host=\"app.diagrams.net\"><diagram/></mxfile>",
+            "drawio",
+            true,
+        );
+        assert!(job.is_some(), ".drawio must highlight as XML via content sniffing");
     }
 }
