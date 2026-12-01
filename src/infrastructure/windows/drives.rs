@@ -178,7 +178,7 @@ pub fn restore_window_foreground(hwnd: HWND) {
 unsafe fn set_volume_label_raw(
     drive_root: &str,
     new_label: &str,
-) -> std::result::Result<(), VolumeLabelRenameError> {
+) -> std::result::Result<(), VolumeLabelRenameError> { unsafe {
     let drive_wide: Vec<u16> = drive_root
         .encode_utf16()
         .chain(std::iter::once(0))
@@ -201,7 +201,7 @@ unsafe fn set_volume_label_raw(
             }
         }
     }
-}
+}}
 
 fn launch_elevated_volume_rename_helper(
     drive_root: &str,

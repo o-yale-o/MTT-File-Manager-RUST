@@ -244,7 +244,7 @@ pub fn request_player_window_close(pid: u32) -> bool {
         EnumWindows, GetWindowThreadProcessId, PostMessageW, WM_CLOSE,
     };
 
-    unsafe extern "system" fn enum_close(hwnd: HWND, lparam: LPARAM) -> windows::core::BOOL {
+    unsafe extern "system" fn enum_close(hwnd: HWND, lparam: LPARAM) -> windows::core::BOOL { unsafe {
         let data = &mut *(lparam.0 as *mut (u32, bool));
         let mut window_pid: u32 = 0;
         GetWindowThreadProcessId(hwnd, Some(&mut window_pid));
@@ -253,7 +253,7 @@ pub fn request_player_window_close(pid: u32) -> bool {
             data.1 = true;
         }
         true.into()
-    }
+    }}
 
     let mut data = (pid, false);
     unsafe {
@@ -663,7 +663,7 @@ fn set_mpv_window_icon(mpv: &mpv::Mpv) {
 unsafe extern "system" fn enum_set_icon(
     hwnd: windows::Win32::Foundation::HWND,
     lparam: windows::Win32::Foundation::LPARAM,
-) -> windows::core::BOOL {
+) -> windows::core::BOOL { unsafe {
     use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, IsWindowVisible};
 
     let data = &*(lparam.0 as *const (u32, isize, isize));
@@ -679,7 +679,7 @@ unsafe extern "system" fn enum_set_icon(
     }
 
     true.into()
-}
+}}
 
 /// Entry point for the standalone video player process.
 ///

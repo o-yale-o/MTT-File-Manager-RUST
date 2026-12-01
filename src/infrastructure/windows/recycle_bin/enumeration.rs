@@ -184,7 +184,7 @@ pub(super) fn enumerate_recycle_bin_streaming(
     }
 }
 
-unsafe fn bind_recycle_bin_shell_folder() -> Result<IShellFolder> {
+unsafe fn bind_recycle_bin_shell_folder() -> Result<IShellFolder> { unsafe {
     let desktop: IShellFolder = SHGetDesktopFolder()?;
     let recycle_bin_pidl = SHGetKnownFolderIDList(&FOLDERID_RecycleBinFolder, 0, None)?;
     match desktop.BindToObject(recycle_bin_pidl, None) {
@@ -197,10 +197,10 @@ unsafe fn bind_recycle_bin_shell_folder() -> Result<IShellFolder> {
             Err(error)
         }
     }
-}
+}}
 
 /// Process a single shell item into RecycleBinItem.
-unsafe fn process_shell_item(shell_item: &IShellItem) -> Option<RecycleBinItem> {
+unsafe fn process_shell_item(shell_item: &IShellItem) -> Option<RecycleBinItem> { unsafe {
     let shell_item2: IShellItem2 = shell_item.cast().ok()?;
 
     // Get display name - this should be the original filename.
@@ -261,10 +261,10 @@ unsafe fn process_shell_item(shell_item: &IShellItem) -> Option<RecycleBinItem> 
         is_directory,
         extension,
     })
-}
+}}
 
 /// Get the display name of an item (original filename).
-unsafe fn get_item_display_name(item: &IShellItem2) -> String {
+unsafe fn get_item_display_name(item: &IShellItem2) -> String { unsafe {
     // Try PKEY_ItemNameDisplay first - this gives the original filename.
     if let Ok(name) = get_shell_item_string_property(item, &PKEY_ITEMNAMEDISPLAY) {
         if !name.is_empty() && !name.starts_with("$R") && !name.contains("\\$Recycle") {
@@ -305,26 +305,26 @@ unsafe fn get_item_display_name(item: &IShellItem2) -> String {
     }
 
     "Item".to_string()
-}
+}}
 
 /// Get string property from IShellItem2.
-unsafe fn get_shell_item_string_property(item: &IShellItem2, pkey: &PROPERTYKEY) -> Result<String> {
+unsafe fn get_shell_item_string_property(item: &IShellItem2, pkey: &PROPERTYKEY) -> Result<String> { unsafe {
     let str_ptr = item.GetString(pkey)?;
     let result = str_ptr.to_string().map_err(|_| Error::from_thread())?;
     CoTaskMemFree(Some(str_ptr.0 as *mut _));
     Ok(result)
-}
+}}
 
 /// Get u64 property from IShellItem2.
-unsafe fn get_shell_item_u64_property(item: &IShellItem2, pkey: &PROPERTYKEY) -> Result<u64> {
+unsafe fn get_shell_item_u64_property(item: &IShellItem2, pkey: &PROPERTYKEY) -> Result<u64> { unsafe {
     item.GetUInt64(pkey)
-}
+}}
 
 /// Get FILETIME property from IShellItem2 and format as date string.
 unsafe fn get_shell_item_filetime_property(
     item: &IShellItem2,
     pkey: &PROPERTYKEY,
-) -> Result<(u64, String)> {
+) -> Result<(u64, String)> { unsafe {
     if let Ok(str_ptr) = item.GetString(pkey) {
         let result = str_ptr.to_string().unwrap_or_default();
         CoTaskMemFree(Some(str_ptr.0 as *mut _));
@@ -358,7 +358,7 @@ unsafe fn get_shell_item_filetime_property(
     }
 
     Err(Error::from_thread())
-}
+}}
 
 #[inline]
 fn filetime_to_unix_secs(filetime: u64) -> Option<u64> {
@@ -399,7 +399,7 @@ fn format_recycle_date(raw: &str) -> String {
 }
 
 /// Extracts the "Date Deleted" from the Recycle Bin detailed view (Column Index 2).
-unsafe fn get_date_deleted_from_pidl(folder: &IShellFolder, pidl: *const ITEMIDLIST) -> String {
+unsafe fn get_date_deleted_from_pidl(folder: &IShellFolder, pidl: *const ITEMIDLIST) -> String { unsafe {
     // Try to cast the folder to IShellFolder2.
     let folder2: IShellFolder2 = match folder.cast() {
         Ok(f) => f,
@@ -466,7 +466,7 @@ unsafe fn get_date_deleted_from_pidl(folder: &IShellFolder, pidl: *const ITEMIDL
     }
 
     rust_i18n::t!("file_info.unknown_date").to_string()
-}
+}}
 
 #[cfg(test)]
 #[path = "date_tests.rs"]

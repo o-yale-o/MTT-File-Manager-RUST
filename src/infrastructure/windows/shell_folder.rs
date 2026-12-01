@@ -88,7 +88,7 @@ pub fn list_shell_folder(path: &Path) -> Result<Vec<FileEntry>> {
 }
 
 /// Bind to IShellFolder by parsing the full path directly via SHParseDisplayName
-unsafe fn bind_to_shell_folder_direct(path: &Path) -> Result<IShellFolder> {
+unsafe fn bind_to_shell_folder_direct(path: &Path) -> Result<IShellFolder> { unsafe {
     let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
     let path_wide: Vec<u16> = path
         .as_os_str()
@@ -100,13 +100,13 @@ unsafe fn bind_to_shell_folder_direct(path: &Path) -> Result<IShellFolder> {
     let folder: IShellFolder = SHBindToObject(None, pidl, None)?;
     CoTaskMemFree(Some(pidl as *mut _));
     Ok(folder)
-}
+}}
 
 /// Fallback: navigate step-by-step through archive hierarchy.
 /// 1. Find the archive root (e.g., "C:\folder\archive.7z")
 /// 2. Parse the archive root via SHParseDisplayName (which works)
 /// 3. Navigate into each subfolder component using IShellFolder::ParseDisplayName
-unsafe fn bind_to_shell_folder_stepwise(path: &Path) -> Result<IShellFolder> {
+unsafe fn bind_to_shell_folder_stepwise(path: &Path) -> Result<IShellFolder> { unsafe {
     let path_str = path.to_string_lossy();
     let path_lower = path_str.to_lowercase();
 
@@ -151,7 +151,7 @@ unsafe fn bind_to_shell_folder_stepwise(path: &Path) -> Result<IShellFolder> {
     }
 
     Ok(current_folder)
-}
+}}
 
 /// Finds the position right after the archive extension in a lowercased path.
 /// For "c:\folder\archive.7z\subfolder" returns the position after ".7z".
@@ -180,7 +180,7 @@ fn find_archive_boundary(path_lower: &str) -> Option<usize> {
 unsafe fn enumerate_shell_children(
     folder: &IShellFolder,
     parent_path: &Path,
-) -> Result<Vec<FileEntry>> {
+) -> Result<Vec<FileEntry>> { unsafe {
     let mut items = Vec::new();
 
     let mut enum_id_list: Option<IEnumIDList> = None;
@@ -206,14 +206,14 @@ unsafe fn enumerate_shell_children(
     }
 
     Ok(items)
-}
+}}
 
 /// Processes a single child PIDL from a parent IShellFolder
 unsafe fn process_shell_child(
     parent: &IShellFolder,
     child_pidl: *mut ITEMIDLIST,
     parent_path: &Path,
-) -> Result<FileEntry> {
+) -> Result<FileEntry> { unsafe {
     // Get display name
     let mut strret = STRRET::default();
     parent.GetDisplayNameOf(child_pidl, SHGDN_INFOLDER, &mut strret)?;
@@ -296,4 +296,4 @@ unsafe fn process_shell_child(
         is_hidden: false,
         recycle_bin: None,
     })
-}
+}}

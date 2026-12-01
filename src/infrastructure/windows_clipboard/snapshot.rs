@@ -48,7 +48,7 @@ pub(crate) fn read(expected: u32) -> Option<FileSnapshot> {
 }
 
 // The caller owns the clipboard lock for both the file list and the effect.
-unsafe fn preferred_effect() -> u32 {
+unsafe fn preferred_effect() -> u32 { unsafe {
     let format = RegisterClipboardFormatW(w!("Preferred DropEffect"));
     if format == 0 {
         return DROPEFFECT_COPY;
@@ -67,4 +67,4 @@ unsafe fn preferred_effect() -> u32 {
     let effect = pointer.cast::<u32>().read_unaligned();
     let _ = GlobalUnlock(memory);
     effect
-}
+}}

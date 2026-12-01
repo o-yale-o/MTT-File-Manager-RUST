@@ -148,7 +148,7 @@ pub fn shutdown_device_change_listener() {
     }
 }
 
-unsafe fn register_volume_notifications(hwnd: HWND) -> Result<()> {
+unsafe fn register_volume_notifications(hwnd: HWND) -> Result<()> { unsafe {
     let mut filter = DEV_BROADCAST_DEVICEINTERFACE_W {
         dbcc_size: std::mem::size_of::<DEV_BROADCAST_DEVICEINTERFACE_W>() as u32,
         dbcc_devicetype: DBT_DEVTYP_DEVICEINTERFACE.0,
@@ -167,7 +167,7 @@ unsafe fn register_volume_notifications(hwnd: HWND) -> Result<()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     *slot = Some(DeviceNotificationHandle(notification_handle));
     Ok(())
-}
+}}
 
 fn clear_notification_handle() {
     let mut slot = DEVICE_NOTIFICATION_HANDLE
@@ -188,7 +188,7 @@ unsafe extern "system" fn device_wnd_proc(
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
-) -> LRESULT {
+) -> LRESULT { unsafe {
     match msg {
         WM_DEVICECHANGE => {
             let event = wparam.0 as u32;
@@ -227,10 +227,10 @@ unsafe extern "system" fn device_wnd_proc(
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
-}
+}}
 
 #[cfg(feature = "notify-watcher")]
-unsafe fn resume_arriving_volumes(lparam: LPARAM) {
+unsafe fn resume_arriving_volumes(lparam: LPARAM) { unsafe {
     let Some(unitmask) = volume_event_unitmask(lparam) else {
         return;
     };
@@ -239,9 +239,9 @@ unsafe fn resume_arriving_volumes(lparam: LPARAM) {
             crate::infrastructure::removal_aware_watcher::volume_arrived((b'A' + bit) as char);
         }
     }
-}
+}}
 
-unsafe fn volume_event_unitmask(lparam: LPARAM) -> Option<u32> {
+unsafe fn volume_event_unitmask(lparam: LPARAM) -> Option<u32> { unsafe {
     use windows::Win32::UI::WindowsAndMessaging::{
         DBT_DEVTYP_VOLUME, DEV_BROADCAST_HDR, DEV_BROADCAST_VOLUME,
     };
@@ -256,7 +256,7 @@ unsafe fn volume_event_unitmask(lparam: LPARAM) -> Option<u32> {
     }
     let volume = &*(lparam.0 as *const DEV_BROADCAST_VOLUME);
     Some(volume.dbcv_unitmask)
-}
+}}
 
 #[cfg(test)]
 mod tests {

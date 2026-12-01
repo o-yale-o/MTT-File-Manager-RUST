@@ -115,7 +115,7 @@ fn _query_subkey_friendly_name(parent_key: HKEY, subkey_name: &str) -> Option<St
 }
 
 /// Helper: Query a string value from Windows Registry
-unsafe fn query_registry_string(key_path: &str, value_name: &str) -> Option<String> {
+unsafe fn query_registry_string(key_path: &str, value_name: &str) -> Option<String> { unsafe {
     let key_wide: Vec<u16> = key_path.encode_utf16().chain(std::iter::once(0)).collect();
     let value_wide: Vec<u16> = value_name
         .encode_utf16()
@@ -174,4 +174,4 @@ unsafe fn query_registry_string(key_path: &str, value_name: &str) -> Option<Stri
     // Convert wide string to Rust String
     let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
     Some(String::from_utf16_lossy(&buffer[..len]))
-}
+}}

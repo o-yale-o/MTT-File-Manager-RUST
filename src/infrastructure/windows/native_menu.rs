@@ -323,7 +323,7 @@ pub(crate) fn extract_context_menu(context_menu: IContextMenu) -> Result<ShellMe
 }
 
 /// Get command string (verb) for a menu item
-unsafe fn get_command_string(context_menu: &IContextMenu, cmd_id: u32) -> Option<String> {
+unsafe fn get_command_string(context_menu: &IContextMenu, cmd_id: u32) -> Option<String> { unsafe {
     // Avoid AccessViolationException on some items (NVIDIA, etc.)
     if cmd_id > 5000 {
         return None;
@@ -348,14 +348,14 @@ unsafe fn get_command_string(context_menu: &IContextMenu, cmd_id: u32) -> Option
         }
     }
     None
-}
+}}
 
 unsafe fn extract_item_info(
     context_menu: &IContextMenu,
     hmenu: HMENU,
     index: u32,
     recursive: bool,
-) -> Option<ShellMenuItem> {
+) -> Option<ShellMenuItem> { unsafe {
     let mut info = MENUITEMINFOW {
         cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
         fMask: MIIM_FTYPE
@@ -493,7 +493,7 @@ unsafe fn extract_item_info(
         pending_submenu_handle,
         parent_index: index,
     })
-}
+}}
 
 impl ShellMenuContext {
     /// Load a pending submenu on demand (called when user hovers over the submenu in UI)

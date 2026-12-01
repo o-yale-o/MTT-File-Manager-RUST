@@ -182,13 +182,13 @@ pub fn read_image_exif_metadata(path: &Path) -> Result<MediaMetadata, windows::c
 }
 
 // EXIF helper: Convert raw F-number value to f-stop string
-unsafe fn read_f_number(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> {
+unsafe fn read_f_number(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> { unsafe {
     let raw = read_f64(store, key)?;
     Some(format!("f/{:.1}", raw))
-}
+}}
 
 // EXIF helper: Convert exposure time to 1/x format
-unsafe fn read_exposure_time(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> {
+unsafe fn read_exposure_time(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> { unsafe {
     let raw = read_f64(store, key)?;
     if raw == 0.0 {
         return None;
@@ -198,22 +198,22 @@ unsafe fn read_exposure_time(store: &IPropertyStore, key: &PROPERTYKEY) -> Optio
     } else {
         Some(format!("{:.2} sec.", raw))
     }
-}
+}}
 
 // EXIF helper: Focal length in mm
-unsafe fn read_focal_length(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> {
+unsafe fn read_focal_length(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> { unsafe {
     let raw = read_f64(store, key)?;
     Some(format!("{:.0} mm", raw))
-}
+}}
 
 // EXIF helper: Max aperture F-number
-unsafe fn read_aperture(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> {
+unsafe fn read_aperture(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> { unsafe {
     let raw = read_f64(store, key)?;
     Some(format!("{:.1}", raw))
-}
+}}
 
 // EXIF helper: Metering mode friendly name
-unsafe fn read_metering_mode(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> {
+unsafe fn read_metering_mode(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> { unsafe {
     let raw = read_u32(store, key)?;
     let mode_name = match raw {
         0 => "Unknown",
@@ -226,10 +226,10 @@ unsafe fn read_metering_mode(store: &IPropertyStore, key: &PROPERTYKEY) -> Optio
         _ => "Other",
     };
     Some(mode_name.to_string())
-}
+}}
 
 // EXIF helper: Flash mode friendly name
-unsafe fn read_flash_mode(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> {
+unsafe fn read_flash_mode(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> { unsafe {
     let raw = read_u32(store, key)?;
     let flash_name = match raw {
         0 => "No flash, compulsory",
@@ -243,4 +243,4 @@ unsafe fn read_flash_mode(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<S
         _ => "Unknown flash mode",
     };
     Some(flash_name.to_string())
-}
+}}

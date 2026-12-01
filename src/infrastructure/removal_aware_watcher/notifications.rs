@@ -128,7 +128,7 @@ unsafe extern "system" fn callback(
     action: CM_NOTIFY_ACTION,
     event: *const CM_NOTIFY_EVENT_DATA,
     size: u32,
-) -> u32 {
+) -> u32 { unsafe {
     let context = &*context.cast::<Context>();
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if context.epoch != lifecycle::epoch(context.letter) { return ERROR_SUCCESS.0; }
@@ -179,7 +179,7 @@ unsafe extern "system" fn callback(
     } else {
         ERROR_SUCCESS.0
     })
-}
+}}
 
 #[cfg(test)]
 pub(super) fn simulate_notification(
@@ -219,7 +219,7 @@ pub(super) fn simulate_notification(
     }
 }
 
-unsafe fn event_guid(event: *const CM_NOTIFY_EVENT_DATA, size: u32) -> Option<windows::core::GUID> {
+unsafe fn event_guid(event: *const CM_NOTIFY_EVENT_DATA, size: u32) -> Option<windows::core::GUID> { unsafe {
     let offset = std::mem::offset_of!(CM_NOTIFY_EVENT_DATA, u)
         + std::mem::offset_of!(CM_NOTIFY_EVENT_DATA_0_1, EventGuid);
     if event.is_null() || (size as usize) < offset + std::mem::size_of::<windows::core::GUID>() {
@@ -231,7 +231,7 @@ unsafe fn event_guid(event: *const CM_NOTIFY_EVENT_DATA, size: u32) -> Option<wi
     Some(std::ptr::read_unaligned(
         event.cast::<u8>().add(offset).cast(),
     ))
-}
+}}
 
 #[cfg(test)]
 mod tests {
