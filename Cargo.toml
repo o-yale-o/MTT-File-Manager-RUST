@@ -1,4 +1,4 @@
-﻿[workspace]
+[workspace]
 members = [
     ".",
     "crates/mtt-search-protocol",
@@ -62,6 +62,9 @@ egui_commonmark = { version = "=0.24.0", default-features = false, features = ["
 # SVG rasterization matching egui_extras 0.35 (its internal usvg version), for RemoteSvgLoader
 usvg_045 = { package = "usvg", version = "0.45", default-features = false, features = ["text"] }
 fontdb_sys = { package = "fontdb", version = "0.23", features = ["fs", "memmap"] }
+# Mermaid diagram rendering (```mermaid blocks in Markdown) → SVG; same
+# engine as MadEdit's preview. Pure text→SVG conversion, egui-independent.
+fermaid = "0.5.1"
 # Syntax highlighting for the plain-text preview 鈥?same feature set as MadEdit
 syntect = { version = "5.3", default-features = false, features = ["default-syntaxes", "default-themes", "regex-onig", "yaml-load", "plist-load"] }
 # Direct downloads for remote SVG previews (3.x reads env proxy by default)
