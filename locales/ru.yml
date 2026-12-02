@@ -713,6 +713,7 @@ settings:
   quick_access_position_horizontal: "Горизонтальная панель"
   show_recycle_bin: "Показывать корзину в быстром доступе"
   minimize_to_tray: "Сворачивать в область уведомлений при закрытии"
+  context_menu_show_more_submenu: "Подменю «Дополнительные параметры»"
   allow_multiple_instances: "Разрешить несколько экземпляров"
   existing_instances_remain_open: "Применяется немедленно. Уже открытые экземпляры продолжат работу, пока вы их не закроете."
   instance_preference_save_failed: "Не удалось сохранить настройку нескольких экземпляров. Попробуйте ещё раз."

@@ -713,6 +713,7 @@ settings:
   quick_access_position_horizontal: "Barra horizontal"
   show_recycle_bin: "Mostrar Lixeira no Acesso Rápido"
   minimize_to_tray: "Minimizar para a bandeja ao fechar"
+  context_menu_show_more_submenu: '"Mais opções" (submenu)'
   allow_multiple_instances: "Permitir múltiplas instâncias"
   existing_instances_remain_open: "Aplicado imediatamente. As instâncias já abertas permanecerão abertas até serem encerradas."
   instance_preference_save_failed: "Não foi possível salvar a configuração de múltiplas instâncias. Tente novamente."

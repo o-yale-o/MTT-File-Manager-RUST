@@ -713,6 +713,7 @@ settings:
   quick_access_position_horizontal: "Horizontal bar"
   show_recycle_bin: "Show Recycle Bin in Quick Access"
   minimize_to_tray: "Minimize to system tray on close"
+  context_menu_show_more_submenu: '"Show more options" submenu'
   allow_multiple_instances: "Allow multiple instances"
   existing_instances_remain_open: "Applies immediately. Instances already open will remain open until you close them."
   instance_preference_save_failed: "Could not save the multiple-instance setting. Please try again."

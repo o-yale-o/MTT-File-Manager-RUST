@@ -713,6 +713,7 @@ settings:
   quick_access_position_horizontal: "Οριζόντια γραμμή"
   show_recycle_bin: "Εμφάνιση του Κάδου Απορριμάτων στη γρήγορη πρόσβαση"
   minimize_to_tray: "Ελαχιστοποίηση στο δίσκο συστήματος κατά το κλείσιμο"
+  context_menu_show_more_submenu: "Υπομενού «Περισσότερες επιλογές»"
   allow_multiple_instances: "Να επιτρέπονται πολλαπλές εκτελέσεις"
   existing_instances_remain_open: "Εφαρμόζεται αμέσως. Οι ήδη ανοιχτές εκτελέσεις θα παραμείνουν ανοιχτές μέχρι να τις κλείσετε."
   instance_preference_save_failed: "Δεν ήταν δυνατή η αποθήκευση της ρύθμισης πολλαπλών εκτελέσεων. Δοκιμάστε ξανά."

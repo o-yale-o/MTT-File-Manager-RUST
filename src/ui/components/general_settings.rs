@@ -95,6 +95,25 @@ pub fn render_general_settings_section(
         output.minimize_to_tray_changed = true;
     }
     ui.add_space(12.0);
+    // 「显示更多选项」子菜单: off (default) = shell extension items flat at
+    // the top level; on = grouped in the overflow submenu.
+    let key = crate::infrastructure::context_menu_layout::CONTEXT_MENU_SHOW_MORE_SUBMENU_KEY;
+    let mut show_more_submenu = crate::infrastructure::context_menu_layout::context_menu_show_more_submenu(
+        app.app_state_db.get_preference(key).as_deref(),
+    );
+    if settings_ui::toggle_row(
+        ui,
+        &t!("settings.context_menu_show_more_submenu"),
+        &mut show_more_submenu,
+    ) {
+        if let Err(error) = app.app_state_db.set_preference(
+            key,
+            if show_more_submenu { "true" } else { "false" },
+        ) {
+            log::warn!("[SETTINGS] Could not save the context-menu layout preference: {error}");
+        }
+    }
+    ui.add_space(12.0);
     super::instance_settings::render(ui, app);
     ui.add_space(20.0);
     let default_file_manager_settings =

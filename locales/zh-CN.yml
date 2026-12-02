@@ -713,6 +713,7 @@ settings:
   quick_access_position_horizontal: "水平栏"
   show_recycle_bin: "在快速访问中显示回收站"
   minimize_to_tray: "关闭时最小化到系统托盘"
+  context_menu_show_more_submenu: "「显示更多选项」子菜单"
   allow_multiple_instances: "允许多个实例"
   existing_instances_remain_open: "立即生效。已打开的实例将保持运行，直到您将其关闭。"
   instance_preference_save_failed: "无法保存多实例设置。请重试。"

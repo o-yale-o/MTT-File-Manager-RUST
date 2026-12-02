@@ -1093,14 +1093,20 @@ impl ImageViewerApp {
                 insert_extract_all_pending_item(&mut items);
             }
 
-            // Add a single loading placeholder for "Show more options".
-            // All shell items are placed inside this submenu, so only one
-            // placeholder is needed and the menu height stays stable.
+            // Add a loading placeholder for the pending shell items. The items
+            // land once they arrive; the placeholder only keeps the menu from
+            // jumping while they enumerate. Its label mirrors the target
+            // layout: flat → "Loading…", submenu → "Show more options".
             if shell_sent {
+                let flat = !self.context_menu_show_more_submenu();
                 items.push(ContextMenuItem::separator());
                 items.push(ContextMenuItem {
                     id: -200,
-                    text: t!("context_menu.show_more").to_string(),
+                    text: if flat {
+                        t!("context_menu.loading").to_string()
+                    } else {
+                        t!("context_menu.show_more").to_string()
+                    },
                     is_enabled: false,
                     is_loading_placeholder: true,
                     ..Default::default()
@@ -1109,7 +1115,8 @@ impl ImageViewerApp {
         }
 
         self.context_menu.items = items;
-        local_open::ensure_more_options_item(&mut self.context_menu, ctx);
+        let flat_shell = !self.context_menu_show_more_submenu();
+        local_open::ensure_more_options_item(&mut self.context_menu, ctx, flat_shell);
         self.context_menu.partition_items(); // M-5
     }
 
@@ -1261,6 +1268,7 @@ impl ImageViewerApp {
         }
 
         let mut pending_open_with_submenu_load = None;
+        let flat_shell = !self.context_menu_show_more_submenu();
         let items = &mut self.context_menu.items;
 
         // Remove the Open with placeholder before inserting the real item
@@ -1316,20 +1324,56 @@ impl ImageViewerApp {
         }
 
         if !all_shell_items.is_empty() {
-            items.push(ContextMenuItem::separator());
-            items.push(
-                ContextMenuItem::new(-99, t!("context_menu.show_more"))
-                    .with_subitems(all_shell_items),
-            );
+            if flat_shell {
+                // Flat layout: every shell extension item lands at the menu's
+                // top level, like Explorer's legacy full menu — nothing hides
+                // behind a "Show more options" submenu. The layout-level
+                // overflow (built by partition_items) still guards against
+                // menus taller than the screen.
+                if items.last().is_some_and(|item| !item.is_separator) {
+                    items.push(ContextMenuItem::separator());
+                }
+                for item in all_shell_items.drain(..) {
+                    // Skip separators the shell emitted at block edges so the
+                    // flat top level never shows consecutive separator lines.
+                    if item.is_separator && items.last().is_some_and(|last| last.is_separator) {
+                        continue;
+                    }
+                    items.push(item);
+                }
+                while items.len() > 1 && items.last().is_some_and(|item| item.is_separator) {
+                    items.pop();
+                }
+            } else {
+                items.push(ContextMenuItem::separator());
+                items.push(
+                    ContextMenuItem::new(-99, t!("context_menu.show_more"))
+                        .with_subitems(all_shell_items),
+                );
+            }
         }
 
         if let Some(id) = pending_open_with_submenu_load {
             self.context_menu.pending_load_item = Some(id);
         }
 
-        local_open::ensure_more_options_item(&mut self.context_menu, ctx);
+        local_open::ensure_more_options_item(&mut self.context_menu, ctx, flat_shell);
         self.context_menu.partition_items(); // M-5: re-partition after shell items are merged
         self.shell_menu_loading = false;
+    }
+
+    /// Whether shell extension items are grouped in the "Show more options"
+    /// overflow submenu (setting enabled) or rendered flat at the menu's top
+    /// level (default).
+    pub(crate) fn context_menu_show_more_submenu(&self) -> bool {
+        use crate::infrastructure::context_menu_layout::{
+            context_menu_show_more_submenu, CONTEXT_MENU_SHOW_MORE_SUBMENU_KEY,
+        };
+        context_menu_show_more_submenu(
+            self.app_state_db
+                .get_preference(CONTEXT_MENU_SHOW_MORE_SUBMENU_KEY)
+                .as_deref(),
+        )
     }
 
     pub fn apply_open_with_items(

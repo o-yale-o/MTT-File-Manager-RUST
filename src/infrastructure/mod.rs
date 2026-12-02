@@ -22,6 +22,7 @@ pub mod io_trace;
 pub mod media;
 pub mod mpv_thumbnails;
 pub mod ntfs_reader;
+pub mod context_menu_layout;
 pub mod onedrive;
 pub mod open_with_worker;
 pub mod organizer;

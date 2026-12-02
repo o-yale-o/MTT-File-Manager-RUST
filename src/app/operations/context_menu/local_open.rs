@@ -29,7 +29,14 @@ fn app_icon(ctx: &eframe::egui::Context) -> Option<eframe::egui::TextureHandle> 
     Some(icon)
 }
 
-pub(super) fn ensure_more_options_item(menu: &mut ContextMenuState, ctx: &eframe::egui::Context) {
+/// `flat` (default): the local action sits at the menu's top level. With the
+/// "Show more options" submenu enabled (`flat == false`) it is inserted into
+/// that overflow submenu instead.
+pub(super) fn ensure_more_options_item(
+    menu: &mut ContextMenuState,
+    ctx: &eframe::egui::Context,
+    flat: bool,
+) {
     if menu.is_empty_area
         || menu.primary_is_directory != Some(true)
         || menu.target_paths.len() != 1
@@ -45,27 +52,43 @@ pub(super) fn ensure_more_options_item(menu: &mut ContextMenuState, ctx: &eframe
     } else {
         item.svg_icon_name = Some("folder".to_string());
     }
-    if let Some(more) = menu.items.iter_mut().find(|item| item.id == -99) {
-        if !more.sub_items.iter().any(|item| item.id == OPEN_IN_MTT_ID) {
-            more.sub_items.insert(0, item);
+    if !flat {
+        // Overflow-submenu mode: keep the local action inside "Show more
+        // options" (and turn the loading placeholder into that submenu so the
+        // action stays usable while third-party shell items enumerate).
+        if let Some(more) = menu.items.iter_mut().find(|item| item.id == -99) {
+            if !more.sub_items.iter().any(|item| item.id == OPEN_IN_MTT_ID) {
+                more.sub_items.insert(0, item);
+            }
+            return;
         }
-    } else if let Some(index) = menu.items.iter().position(|item| item.id == -200) {
-        // Keep the local action usable while third-party Shell items are loading.
-        let mut loading = menu.items.remove(index);
-        loading.text = t!("context_menu.loading").to_string();
-        menu.items.insert(
-            index,
-            ContextMenuItem::new(-99, t!("context_menu.show_more"))
-                .with_subitems(vec![item, loading]),
-        );
-    } else {
+        if let Some(index) = menu.items.iter().position(|item| item.id == -200) {
+            let mut loading = menu.items.remove(index);
+            loading.text = t!("context_menu.show_more").to_string();
+            menu.items.insert(
+                index,
+                ContextMenuItem::new(-99, t!("context_menu.show_more"))
+                    .with_subitems(vec![item, loading]),
+            );
+            return;
+        }
         if menu.items.last().is_some_and(|item| !item.is_separator) {
             menu.items.push(ContextMenuItem::separator());
         }
         menu.items.push(
             ContextMenuItem::new(-99, t!("context_menu.show_more")).with_subitems(vec![item]),
         );
+        return;
     }
+    // Flat layout: the local action sits at the menu's top level, never
+    // duplicated.
+    if menu.items.iter().any(|item| item.id == OPEN_IN_MTT_ID) {
+        return;
+    }
+    if menu.items.last().is_some_and(|item| !item.is_separator) {
+        menu.items.push(ContextMenuItem::separator());
+    }
+    menu.items.push(item);
 }
 
 #[cfg(test)]
@@ -74,7 +97,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn ensure_more_options_item(menu: &mut ContextMenuState) {
-        super::ensure_more_options_item(menu, &eframe::egui::Context::default());
+        super::ensure_more_options_item(menu, &eframe::egui::Context::default(), true);
     }
 
     fn folder_menu() -> ContextMenuState {
@@ -86,15 +109,14 @@ mod tests {
     }
 
     fn local_item(menu: &ContextMenuState) -> &ContextMenuItem {
-        let more = menu.items.iter().find(|item| item.id == -99).unwrap();
-        more.sub_items
+        menu.items
             .iter()
             .find(|item| item.id == OPEN_IN_MTT_ID)
             .unwrap()
     }
 
     #[test]
-    fn adds_a_localized_internal_action_only_inside_more_options() {
+    fn adds_the_local_action_flat_at_the_top_level() {
         let mut menu = folder_menu();
         ensure_more_options_item(&mut menu);
         let item = local_item(&menu);
@@ -103,6 +125,16 @@ mod tests {
         assert!(item.svg_icon_name.is_none());
         assert!(item.icon.is_some());
         assert!(item.is_enabled);
+        // Flat layout: no -99 overflow submenu is built.
+        assert!(!menu.items.iter().any(|item| item.id == -99));
+    }
+
+    #[test]
+    fn submenu_mode_keeps_the_overflow_layout() {
+        let mut menu = folder_menu();
+        super::ensure_more_options_item(&mut menu, &eframe::egui::Context::default(), false);
+        let more = menu.items.iter().find(|item| item.id == -99).unwrap();
+        assert_eq!(more.sub_items[0].id, OPEN_IN_MTT_ID);
         assert!(!menu.items.iter().any(|item| item.id == OPEN_IN_MTT_ID));
     }
 
@@ -116,7 +148,7 @@ mod tests {
     }
 
     #[test]
-    fn preserves_shell_items_without_duplicating_the_local_action() {
+    fn flat_mode_ignores_a_stale_overflow_submenu_without_duplicating() {
         let mut menu = folder_menu();
         menu.items.push(
             ContextMenuItem::new(-99, "More options")
@@ -124,6 +156,28 @@ mod tests {
         );
         ensure_more_options_item(&mut menu);
         ensure_more_options_item(&mut menu);
+        // Flat layout: exactly one top-level local action; the stale submenu
+        // is left untouched.
+        assert_eq!(
+            menu.items
+                .iter()
+                .filter(|item| item.id == OPEN_IN_MTT_ID)
+                .count(),
+            1
+        );
+        let more = menu.items.iter().find(|item| item.id == -99).unwrap();
+        assert_eq!(more.sub_items.len(), 1);
+    }
+
+    #[test]
+    fn submenu_mode_inserts_the_local_action_into_the_existing_submenu() {
+        let mut menu = folder_menu();
+        menu.items.push(
+            ContextMenuItem::new(-99, "More options")
+                .with_subitems(vec![ContextMenuItem::new(10, "Example Shell command")]),
+        );
+        super::ensure_more_options_item(&mut menu, &eframe::egui::Context::default(), false);
+        super::ensure_more_options_item(&mut menu, &eframe::egui::Context::default(), false);
         let more = menu.items.iter().find(|item| item.id == -99).unwrap();
         assert_eq!(more.sub_items.len(), 2);
         assert_eq!(more.sub_items[0].id, OPEN_IN_MTT_ID);
@@ -131,7 +185,7 @@ mod tests {
     }
 
     #[test]
-    fn local_action_is_enabled_while_the_shell_is_still_loading() {
+    fn local_action_is_added_even_while_the_shell_is_still_loading() {
         let mut menu = folder_menu();
         menu.items.push(ContextMenuItem {
             id: -200,
@@ -140,24 +194,30 @@ mod tests {
             ..Default::default()
         });
         ensure_more_options_item(&mut menu);
-        let more = menu.items.iter().find(|item| item.id == -99).unwrap();
-        assert!(more.is_enabled);
-        assert_eq!(more.sub_items[0].id, OPEN_IN_MTT_ID);
-        assert!(more.sub_items[1].is_loading_placeholder);
-        assert_eq!(menu.items.iter().filter(|item| item.id == -99).count(), 1);
+        // Flat layout: the local action lands at the top level while the
+        // placeholder is still pending; no overflow submenu is created.
+        assert!(local_item(&menu).is_enabled);
+        assert!(!menu.items.iter().any(|item| item.id == -99));
+        assert!(menu.items.iter().any(|item| item.is_loading_placeholder));
     }
 
     #[test]
     fn survives_rebuilding_more_options_after_an_empty_shell_result() {
         let mut menu = folder_menu();
         ensure_more_options_item(&mut menu);
-        menu.items.retain(|item| item.id != -99);
+        menu.items.retain(|item| item.id != OPEN_IN_MTT_ID);
         while menu.items.last().is_some_and(|item| item.is_separator) {
             menu.items.pop();
         }
         ensure_more_options_item(&mut menu);
         assert!(local_item(&menu).is_enabled);
-        assert_eq!(menu.items.iter().filter(|item| item.id == -99).count(), 1);
+        assert_eq!(
+            menu.items
+                .iter()
+                .filter(|item| item.id == OPEN_IN_MTT_ID)
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -178,7 +238,7 @@ mod tests {
         variants[4].items.clear();
         for mut menu in variants {
             ensure_more_options_item(&mut menu);
-            assert!(!menu.items.iter().any(|item| item.id == -99));
+            assert!(!menu.items.iter().any(|item| item.id == OPEN_IN_MTT_ID));
         }
     }
 }
