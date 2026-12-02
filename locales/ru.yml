@@ -776,6 +776,8 @@ preview:
   select_item: "Выберите один элемент, чтобы увидеть подробности"
   items_selected: "Выбрано элементов: %{count}"
   total_size: "Общий размер: %{size}"
+  text_copy: "Копировать (Ctrl+C)"
+  text_select_all: "Выделить все (Ctrl+A)"
 tab_bar:
   unmute: "Включить звук"
   others: "Другие"

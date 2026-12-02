@@ -776,6 +776,8 @@ preview:
   select_item: "请选择单个项目查看详情"
   items_selected: "已选中%{count}个项目"
   total_size: "总大小：%{size}"
+  text_copy: "复制（Ctrl+C）"
+  text_select_all: "全选（Ctrl+A）"
 tab_bar:
   unmute: "取消音频静音"
   others: "其它"

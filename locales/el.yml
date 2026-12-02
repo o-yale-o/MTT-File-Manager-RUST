@@ -776,6 +776,8 @@ preview:
   select_item: "Επιλέξτε ένα στοιχείο για να δείτε λεπτομέρειες"
   items_selected: "%{count} επιλεγμένα στοιχεία"
   total_size: "Συνολικό μέγεθος: %{size}"
+  text_copy: "Αντιγραφή (Ctrl+C)"
+  text_select_all: "Επιλογή όλων (Ctrl+A)"
 tab_bar:
   unmute: "Επαναφορά ήχου"
   others: "Άλλα"

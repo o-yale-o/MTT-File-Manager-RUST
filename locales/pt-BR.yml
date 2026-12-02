@@ -776,6 +776,8 @@ preview:
   select_item: "Selecione um único item para ver detalhes"
   items_selected: "%{count} itens selecionados"
   total_size: "Tamanho total: %{size}"
+  text_copy: "Copiar (Ctrl+C)"
+  text_select_all: "Selecionar tudo (Ctrl+A)"
 tab_bar:
   unmute: "Ativar Áudio"
   others: "Outros"

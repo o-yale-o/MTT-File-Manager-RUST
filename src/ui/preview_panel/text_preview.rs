@@ -477,6 +477,10 @@ fn render_virtual_text(
 
     let sel_range = sel.ordered();
     let mut return_toggled: Option<usize> = None;
+    // Right-click menu requests, handled after the scroll area closes (the
+    // scroll area owns the text area's response).
+    let mut menu_copy = false;
+    let mut menu_select_all = false;
     egui::ScrollArea::both()
         .id_salt(("text_preview_virtual", path.as_os_str()))
         .auto_shrink([false, false])
@@ -624,8 +628,14 @@ fn render_virtual_text(
                 }
             }
 
-            // Text selection over the content area (gutter excluded).
-            let interact_rect = clip.intersect(content_rect);
+            // Text selection over the TEXT area, gutter excluded: the gutter
+            // keeps its line numbers/fold arrows, and the right-click menu must
+            // only appear over text (never over the numbers or scrollbars).
+            let interact_rect = egui::Rect::from_min_max(
+                egui::pos2(text_left, content_rect.top()),
+                content_rect.max,
+            )
+            .intersect(clip);
             let response = ui.interact(
                 interact_rect,
                 ui.id().with(("text_preview_sel", path.as_os_str())),
@@ -657,22 +667,51 @@ fn render_virtual_text(
             };
             // Clicking anywhere OUTSIDE the preview panel (file list, toolbar,
             // other panels) returns the focus to the main window. Clicks on
-            // the gutter clear the selection as well.
-            if sel.focused && ui.input(|i| i.pointer.any_click()) {
+            // the gutter clear the selection as well. Only PRIMARY clicks do
+            // this: a secondary click opens the menu and must keep the
+            // selection it is about to copy.
+            if sel.focused && ui.input(|i| i.pointer.primary_clicked()) {
                 let panel = TEXT_PREVIEW_RECT.lock().unwrap();
                 let inside_panel = ui
-                    .input(|i| i.pointer.latest_pos())
+                    .input(|i| i.pointer.interact_pos())
                     .and_then(|p| panel.map(|r| r.contains(p)))
                     .unwrap_or(false);
                 drop(panel);
-                let inside_text =
-                    inside_panel && pointer.map_or(false, |p| p.x >= text_left);
+                let inside_text = inside_panel
+                    && ui
+                        .input(|i| i.pointer.interact_pos())
+                        .map_or(false, |p| p.x >= text_left);
                 if !inside_text {
                     sel.anchor = None;
                     sel.caret = None;
                     sel.focused = false;
                 }
             }
+            // Right-click inside the text area: focus the preview and offer the
+            // two editing commands it supports. The menu is attached to the
+            // TEXT response only, so it never opens over the gutter.
+            if response.secondary_clicked() {
+                sel.focused = true;
+            }
+            response.context_menu(|ui| {
+                if ui
+                    .button(rust_i18n::t!("preview.text_select_all"))
+                    .clicked()
+                {
+                    menu_select_all = true;
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(
+                        !sel.is_empty(),
+                        egui::Button::new(rust_i18n::t!("preview.text_copy")),
+                    )
+                    .clicked()
+                {
+                    menu_copy = true;
+                    ui.close();
+                }
+            });
             let pressed = response.drag_started() || response.clicked();
             let dragging = response.dragged();
             if pressed {
@@ -707,55 +746,78 @@ fn render_virtual_text(
         });
 
     // Ctrl+A selects the whole (expanded) document; Ctrl+C copies with tabs
-    // restored from the original text.
+    // restored from the original text. The right-click menu drives the exact
+    // same two commands, so both paths share these helpers.
     let (copy_requested, select_all) = ui.input(|i| {
         let copy = matches!(
             i.events.iter().find(|e| matches!(e, egui::Event::Copy)),
             Some(egui::Event::Copy)
         );
-        (copy, i.key_pressed(egui::Key::A) && i.modifiers.ctrl)
+        // Only the focused preview owns Ctrl+A (the file list has its own).
+        (copy, i.key_pressed(egui::Key::A) && i.modifiers.ctrl && sel.focused)
     });
-    if select_all && line_count > 0 {
-        let last = line_count - 1;
-        let len = line_slice(last).chars().count();
-        sel.anchor = Some((0, 0));
-        sel.caret = Some((last, len));
+    if select_all || menu_select_all {
+        let last_len = line_count.checked_sub(1).map_or(0, |last| line_slice(last).chars().count());
+        select_all_text(sel, line_count, last_len);
     }
-    if copy_requested && !sel.is_empty() {
-        if let Some(((sl, sc), (el, ec))) = sel.ordered() {
-            let original_lines: Vec<&str> = original.split('\n').collect();
-            let mut parts: Vec<String> = Vec::new();
-            for line_idx in sl..=el {
-                let orig = original_lines.get(line_idx).copied().unwrap_or("");
-                let (expanded, map) = expand_with_map(orig);
-                let char_count = expanded.chars().count();
-                let c0 = if line_idx == sl {
-                    sc.min(char_count)
-                } else {
-                    0
-                };
-                let c1 = if line_idx == el {
-                    ec.min(char_count)
-                } else {
-                    char_count
-                };
-                let mut used: Vec<usize> =
-                    (c0..c1).map(|i| map.get(i).copied().unwrap_or(0)).collect();
-                used.sort_unstable();
-                used.dedup();
-                let chars: Vec<char> = orig.chars().collect();
-                parts.push(
-                    used.iter()
-                        .map(|&i| chars.get(i).copied().unwrap_or('\0'))
-                        .filter(|c| *c != '\0')
-                        .collect(),
-                );
-            }
-            ui.ctx().copy_text(parts.join("\n"));
+    if copy_requested || menu_copy {
+        if let Some(text) = selected_text(sel, original) {
+            ui.ctx().copy_text(text);
         }
     }
 
     return_toggled
+}
+
+/// Select the whole document (Ctrl+A / context menu 全选). `line_count` and
+/// `last_line_len` describe the EXPANDED text, which is what the selection
+/// indices address.
+fn select_all_text(sel: &mut TextSelection, line_count: usize, last_line_len: usize) {
+    if line_count == 0 {
+        return;
+    }
+    sel.anchor = Some((0, 0));
+    sel.caret = Some((line_count - 1, last_line_len));
+    sel.focused = true;
+}
+
+/// Clipboard text of the current selection. The renderer works on tab-expanded
+/// lines, but the clipboard must get the file's REAL characters: every used
+/// display column maps back to its original char (a tab's expansion maps to
+/// the tab), so the copied block keeps tab-indented code intact.
+fn selected_text(sel: &TextSelection, original: &str) -> Option<String> {
+    let ((sl, sc), (el, ec)) = sel.ordered()?;
+    if sel.is_empty() {
+        return None;
+    }
+    let original_lines: Vec<&str> = original.split('\n').collect();
+    let mut parts: Vec<String> = Vec::new();
+    for line_idx in sl..=el {
+        let orig = original_lines.get(line_idx).copied().unwrap_or("");
+        let (expanded, map) = expand_with_map(orig);
+        let char_count = expanded.chars().count();
+        let c0 = if line_idx == sl {
+            sc.min(char_count)
+        } else {
+            0
+        };
+        let c1 = if line_idx == el {
+            ec.min(char_count)
+        } else {
+            char_count
+        };
+        let mut used: Vec<usize> = (c0..c1).map(|i| map.get(i).copied().unwrap_or(0)).collect();
+        used.sort_unstable();
+        used.dedup();
+        let chars: Vec<char> = orig.chars().collect();
+        parts.push(
+            used.iter()
+                .map(|&i| chars.get(i).copied().unwrap_or('\0'))
+                .filter(|c| *c != '\0')
+                .collect(),
+        );
+    }
+    Some(parts.join("\n"))
 }
 
 // == Syntax highlighting (syntect) 閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓閳光偓
@@ -1405,6 +1467,177 @@ mod selection_tests {
             );
             let _ = std::fs::remove_file(&path);
         }
+    }
+
+    // == Right-click menu (全选 / 复制) ==
+
+    fn temp_preview(name: &str, content: &str) -> (std::path::PathBuf, Context) {
+        let dir = std::env::temp_dir().join(format!("mtt_menu_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, content).unwrap();
+        (path, Context::default())
+    }
+
+    fn run_preview(ctx: &Context, path: &std::path::Path, t: &mut f64, events: Vec<Event>) {
+        *t += 0.05;
+        let input = RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(800.0, 600.0),
+            )),
+            time: Some(*t),
+            events,
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            render_text_preview(ui, path);
+        });
+    }
+
+    fn click_button(
+        pos: egui::Pos2,
+        button: PointerButton,
+        pressed: bool,
+    ) -> Event {
+        Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Default::default(),
+        }
+    }
+
+    /// The clipboard text of a selection keeps the file's REAL tabs: the
+    /// renderer works on tab-expanded lines, copying must not leak spaces.
+    #[test]
+    fn copied_text_restores_tabs_from_the_original_lines() {
+        let original = "a\tb\n\tkey = 1\nlast line";
+        let sel = TextSelection {
+            anchor: Some((0, 0)),
+            caret: Some((2, 2)),
+            focused: true,
+        };
+        assert_eq!(
+            selected_text(&sel, original).as_deref(),
+            Some("a\tb\n\tkey = 1\nla")
+        );
+        let empty = TextSelection {
+            anchor: Some((1, 1)),
+            caret: Some((1, 1)),
+            focused: true,
+        };
+        assert!(selected_text(&empty, original).is_none());
+    }
+
+    /// 全选 covers the whole expanded document and takes the focus with it.
+    #[test]
+    fn select_all_covers_every_line_and_takes_focus() {
+        let mut sel = TextSelection::default();
+        select_all_text(&mut sel, 3, 5);
+        assert_eq!(sel.anchor, Some((0, 0)));
+        assert_eq!(sel.caret, Some((2, 5)));
+        assert!(sel.focused);
+        // An empty document has nothing to select.
+        let mut empty = TextSelection::default();
+        select_all_text(&mut empty, 0, 0);
+        assert!(empty.ordered().is_none());
+    }
+
+    /// Right-click on the TEXT keeps the selection (that is the copy target)
+    /// and opens the two-command menu.
+    #[test]
+    fn right_click_in_the_text_area_keeps_selection_and_opens_menu() {
+        let content = "第一行内容 abc\n第二行内容 def\n第三行内容 ghi\n";
+        let (path, ctx) = temp_preview("probe.txt", content);
+        let sel_id = egui::Id::new("text_preview_selection").with(path.as_os_str());
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                sel_id,
+                TextSelection {
+                    anchor: Some((0, 0)),
+                    caret: Some((1, 4)),
+                    focused: true,
+                },
+            )
+        });
+        let mut t = 0.0f64;
+        run_preview(&ctx, &path, &mut t, vec![]);
+        // Frame 1: press the secondary button over the second line.
+        let pos = egui::pos2(150.0, 45.0);
+        run_preview(
+            &ctx,
+            &path,
+            &mut t,
+            vec![Event::PointerMoved(pos), click_button(pos, PointerButton::Secondary, true)],
+        );
+        // Frame 2: release → the click (and the menu) registers.
+        run_preview(
+            &ctx,
+            &path,
+            &mut t,
+            vec![click_button(pos, PointerButton::Secondary, false)],
+        );
+        let sel = ctx
+            .data(|d| d.get_temp::<TextSelection>(sel_id))
+            .unwrap_or_default();
+        assert!(sel.focused, "right-click must focus the preview: {sel:?}");
+        assert!(
+            !sel.is_empty(),
+            "right-click must keep the selection it offers to copy: {sel:?}"
+        );
+        assert!(
+            egui::Popup::is_any_open(&ctx),
+            "right-clicking the text area must open the menu"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// The menu belongs to the text area only: the line-number gutter neither
+    /// opens it nor throws the selection away.
+    #[test]
+    fn right_click_on_the_gutter_does_not_open_the_menu() {
+        let content = "第一行内容 abc\n第二行内容 def\n第三行内容 ghi\n";
+        let (path, ctx) = temp_preview("probe.txt", content);
+        let sel_id = egui::Id::new("text_preview_selection").with(path.as_os_str());
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                sel_id,
+                TextSelection {
+                    anchor: Some((0, 0)),
+                    caret: Some((1, 4)),
+                    focused: true,
+                },
+            )
+        });
+        let mut t = 0.0f64;
+        run_preview(&ctx, &path, &mut t, vec![]);
+        // x = 5 sits inside the line-number gutter.
+        let pos = egui::pos2(5.0, 45.0);
+        run_preview(
+            &ctx,
+            &path,
+            &mut t,
+            vec![Event::PointerMoved(pos), click_button(pos, PointerButton::Secondary, true)],
+        );
+        run_preview(
+            &ctx,
+            &path,
+            &mut t,
+            vec![click_button(pos, PointerButton::Secondary, false)],
+        );
+        assert!(
+            !egui::Popup::is_any_open(&ctx),
+            "the gutter must not open the preview menu"
+        );
+        let sel = ctx
+            .data(|d| d.get_temp::<TextSelection>(sel_id))
+            .unwrap_or_default();
+        assert!(
+            !sel.is_empty(),
+            "a right-click on the gutter must not clear the selection: {sel:?}"
+        );
+        let _ = std::fs::remove_file(&path);
     }
 }
 
