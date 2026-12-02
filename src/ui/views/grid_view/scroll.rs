@@ -132,14 +132,17 @@ pub(super) fn render_custom_scrollbar(
         return;
     }
 
-    // Floating scrollbar dimensions (matches egui ScrollStyle config)
-    const RESTING_W: f32 = 3.0;
-    const HOVER_W: f32 = 8.0;
-    const MARGIN: f32 = 2.0;
+    // Unified floating-scrollbar geometry (shared with egui's ScrollArea).
+    let (resting_w, hover_w, margin) = (
+        crate::ui::theme::SCROLL_BAR_RESTING_WIDTH,
+        crate::ui::theme::SCROLL_BAR_HOVER_WIDTH,
+        crate::ui::theme::SCROLL_BAR_MARGIN,
+    );
 
-    // Wide interaction zone so hover detection is easy
+    // The interaction strip is always full width, so reaching for the bar is
+    // easy even while it is still thin.
     let interact_rect = Rect::from_min_max(
-        viewport_rect.right_top() - egui::vec2(HOVER_W + MARGIN * 2.0, 0.0),
+        viewport_rect.right_top() - egui::vec2(hover_w + margin * 2.0, 0.0),
         viewport_rect.right_bottom(),
     );
 
@@ -149,26 +152,27 @@ pub(super) fn render_custom_scrollbar(
         Sense::click_and_drag(),
     );
 
-    let is_hovered = interact.hovered() || interact.dragged();
-    // Pointer anywhere in viewport = "active" state (show handle like egui's ScrollArea)
-    let pointer_in_viewport = ui.input(|i| {
-        i.pointer
-            .hover_pos()
-            .map(|p| viewport_rect.contains(p))
-            .unwrap_or(false)
-    });
-    let bar_w = if is_hovered { HOVER_W } else { RESTING_W };
+    // Pointer on the scrollbar strip itself: the handle turns thick & bright.
+    let over_bar = interact.hovered() || interact.dragged();
+    // MadEdit habit: inside the scrollable area a THIN bar hints that there is
+    // more to reach; on the scrollbar itself the handle turns THICK and bright.
+    let pointer_in_viewport = ui
+        .input(|i| i.pointer.hover_pos())
+        .is_some_and(|p| viewport_rect.contains(p));
 
-    let scrollbar_rect = Rect::from_min_max(
-        egui::pos2(viewport_rect.right() - bar_w - MARGIN, viewport_rect.top()),
-        egui::pos2(viewport_rect.right() - MARGIN, viewport_rect.bottom()),
-    );
-
+    // Thumb geometry first (width independent).
     let handle_h = (viewport_h / total_content_height * viewport_h)
         .max(30.0)
         .min(viewport_h.max(30.0));
     let travel = (viewport_h - handle_h).max(1.0);
     let handle_y = (current_scroll / max_scroll) * travel;
+    let bar_w = if over_bar { hover_w } else { resting_w };
+
+    let scrollbar_rect = Rect::from_min_max(
+        egui::pos2(viewport_rect.right() - bar_w - margin, viewport_rect.top()),
+        egui::pos2(viewport_rect.right() - margin, viewport_rect.bottom()),
+    );
+
     let handle_rect = Rect::from_min_size(
         scrollbar_rect.min + egui::vec2(0.0, handle_y),
         egui::vec2(bar_w, handle_h),
@@ -188,9 +192,9 @@ pub(super) fn render_custom_scrollbar(
         *target_scroll = target_scroll.clamp(0.0, max_scroll);
     }
 
-    // Track background — use egui's configured scroll style opacities
+    // Track background — only while the bar is actually in use.
     let scroll_style = &ui.style().spacing.scroll;
-    let bg_opacity = if interact.dragged() || interact.hovered() {
+    let bg_opacity = if over_bar {
         scroll_style.interact_background_opacity
     } else {
         scroll_style.dormant_background_opacity
@@ -203,8 +207,8 @@ pub(super) fn render_custom_scrollbar(
         );
     }
 
-    // Handle — use egui's exact scroll handle color and opacity
-    let handle_opacity = if interact.dragged() || is_hovered {
+    // Handle — thin hint inside the view, bright and thick on the scrollbar.
+    let handle_opacity = if over_bar {
         scroll_style.interact_handle_opacity
     } else if pointer_in_viewport {
         scroll_style.active_handle_opacity

@@ -12,9 +12,12 @@ pub(crate) mod sidebar_panel;
 const LEFT_SIDEBAR_MIN: f32 = 170.0;
 const LEFT_SIDEBAR_MAX: f32 = 750.0;
 const RIGHT_SIDEBAR_MIN: f32 = 250.0;
-/// Invisible grab zone around each divider. Wide enough to stay grabbable
-/// even when the file list's own vertical scrollbar sits at its right edge.
-const RESIZE_HANDLE_WIDTH: f32 = 16.0;
+/// Invisible grab zone for each divider. It lives on the CONTENT side of the
+/// divider (never centred on it): a centred `Order::Foreground` zone covers the
+/// half of the floating scrollbar strip that sits inside the neighbouring
+/// panel, and would swallow the scrollbar's hover — a scrollbar that only shows
+/// while hovered would then never show at all.
+const RESIZE_HANDLE_WIDTH: f32 = 8.0;
 
 /// The preview panel may grow as wide as the window allows, as long as the
 /// left sidebar (min) and the file list (min 250px) keep their space.
@@ -118,8 +121,11 @@ fn render_resize_handles(app: &mut ImageViewerApp, ctx: &egui::Context) {
             .layout
             .sidebar_left_width
             .clamp(LEFT_SIDEBAR_MIN, LEFT_SIDEBAR_MAX);
+        // Grab from the CONTENT side: the sidebar's own floating scrollbar owns
+        // the strip just inside its right edge, and this Foreground area would
+        // otherwise eat that strip's hover.
         let left_handle_rect = egui::Rect::from_min_size(
-            egui::pos2(left_width - RESIZE_HANDLE_WIDTH / 2.0, top_panels_height),
+            egui::pos2(left_width, top_panels_height),
             egui::vec2(RESIZE_HANDLE_WIDTH, screen.height() - top_panels_height),
         );
         egui::Area::new(egui::Id::new("left_sidebar_resize"))
@@ -143,7 +149,10 @@ fn render_resize_handles(app: &mut ImageViewerApp, ctx: &egui::Context) {
             .layout
             .sidebar_right_width
             .clamp(RIGHT_SIDEBAR_MIN, right_max);
-        let right_handle_x = screen.width() - right_width - RESIZE_HANDLE_WIDTH / 2.0;
+        let right_handle_x = screen.width() - right_width;
+        // Same rule on the right divider: the file list's own scrollbar sits on
+        // the central panel's edge, so the grab zone lives inside the preview
+        // panel (its left edge carries no scrollbar).
         let right_handle_rect = egui::Rect::from_min_size(
             egui::pos2(right_handle_x, top_panels_height),
             egui::vec2(RESIZE_HANDLE_WIDTH, screen.height() - top_panels_height),

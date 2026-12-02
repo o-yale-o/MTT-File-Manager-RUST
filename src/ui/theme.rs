@@ -324,28 +324,39 @@ pub const METADATA_CACHE_SIZE: usize = 512;
 
 // === SCROLL STYLE ===
 
-/// Apply a unified floating scrollbar style: thin by default, expands on hover,
-/// neutral gray handle (dark and light mode). Call after every `ctx.set_visuals()`.
+/// Unified floating-scrollbar geometry. egui's own `ScrollArea` bars and the
+/// hand-painted bars of the list/grid views all use these numbers, so no
+/// scrollbar in the app is thinner or fatter than its neighbours.
+pub const SCROLL_BAR_RESTING_WIDTH: f32 = 4.0;
+pub const SCROLL_BAR_HOVER_WIDTH: f32 = 8.0;
+pub const SCROLL_BAR_MARGIN: f32 = 2.0;
+
+/// Apply a unified floating scrollbar style, MadEdit-style: nothing while the
+/// pointer is away, a THIN bar as soon as the pointer enters the scrollable
+/// area (a hint that there is more to reach), and a THICK handle once the
+/// pointer reaches the scrollbar itself (easy to grab).
+/// Call after every `ctx.set_visuals()`.
 pub fn apply_scroll_style(ctx: &egui::Context) {
     ctx.global_style_mut(|style| {
         let s = &mut style.spacing.scroll;
         s.floating = true;
-        s.bar_width = 8.0; // Max width when hovered
-        s.floating_width = 3.0; // Thin resting width
+        s.bar_width = SCROLL_BAR_HOVER_WIDTH;
+        s.floating_width = SCROLL_BAR_RESTING_WIDTH;
         s.floating_allocated_width = 0.0;
         s.handle_min_length = 20.0;
-        s.bar_inner_margin = 2.0;
+        s.bar_inner_margin = SCROLL_BAR_MARGIN;
         s.bar_outer_margin = 0.0;
         // Use foreground (fg_stroke) color — always contrasts with background
         s.foreground_color = true;
-        // Resting: nearly invisible
+        // Outside the scrollable area: nothing at all.
         s.dormant_background_opacity = 0.0;
         s.dormant_handle_opacity = 0.0;
-        // Active (pointer in scroll area): subtle hint
+        // Pointer inside the scrollable area: thin, quiet hint (the bar keeps
+        // `floating_width` here, so it stays narrow).
         s.active_background_opacity = 0.0;
-        s.active_handle_opacity = 0.4;
-        // Interacting (hovering/dragging the bar itself): clearly visible
-        s.interact_background_opacity = 0.04;
+        s.active_handle_opacity = 0.35;
+        // Pointer on the scrollbar itself: thick handle, clearly visible.
+        s.interact_background_opacity = 0.0;
         s.interact_handle_opacity = 0.7;
     });
 }

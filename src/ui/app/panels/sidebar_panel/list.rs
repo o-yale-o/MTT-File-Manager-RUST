@@ -892,7 +892,32 @@ fn row(
     folder_icon: bool,
     draggable: bool,
 ) -> (egui::Response, Option<egui::Response>) {
-    let width = (ui.available_width() - SCROLLBAR_GAP).max(0.0);
+    let font = egui::FontId::proportional(12.5);
+    let weak = ui.visuals().weak_text_color();
+    // Lay the full label out once: the row width AND the painted text use it.
+    let label_galley =
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), font, ui.visuals().text_color());
+    let count_galley = (count > 0).then(|| {
+        ui.painter()
+            .layout_no_wrap(count.to_string(), egui::FontId::proportional(10.5), weak)
+    });
+    let count_space = count_galley
+        .as_ref()
+        .map_or(0.0, |galley| galley.size().x + 8.0);
+    // Reserve the × column even while it is hidden, so labels never jump when
+    // the pointer enters the row.
+    let close_space = if removable { CLOSE_WIDTH } else { 0.0 };
+    let leading = indent
+        + 4.0
+        + if expandable.is_some() { 15.0 } else { 0.0 }
+        + if folder_icon { FOLDER_ICON_WIDTH } else { 0.0 };
+    // A label that does not fit the viewport WIDENS the row instead of being
+    // cut off: the page scrolls horizontally so the whole name is reachable.
+    let natural_width = leading + label_galley.size().x + count_space + close_space + 6.0;
+    let width = (ui.available_width() - SCROLLBAR_GAP)
+        .max(0.0)
+        .max(natural_width);
     let sense = if draggable {
         egui::Sense::click_and_drag()
     } else {
@@ -905,7 +930,6 @@ fn row(
     let row_hovered = ui.rect_contains_pointer(rect);
 
     if ui.is_rect_visible(rect) {
-        let weak = ui.visuals().weak_text_color();
         if row_hovered {
             ui.painter().rect_filled(
                 rect,
@@ -913,7 +937,6 @@ fn row(
                 crate::ui::theme::selection_hover_color(ui.ctx()),
             );
         }
-        let font = egui::FontId::proportional(12.5);
         let mut cursor_x = rect.left() + indent + 4.0;
         if let Some(expanded) = expandable {
             // Explorer-style chevron: a sharp vector V (not a font glyph),
@@ -944,28 +967,11 @@ fn row(
             paint_category_folder(ui, egui::pos2(cursor_x, rect.center().y));
             cursor_x += FOLDER_ICON_WIDTH;
         }
-        let count_galley = (count > 0).then(|| {
-            ui.painter().layout_no_wrap(
-                count.to_string(),
-                egui::FontId::proportional(10.5),
-                weak,
-            )
-        });
-        let count_space = count_galley
-            .as_ref()
-            .map_or(0.0, |galley| galley.size().x + 8.0);
-        // Reserve the × column even while it is hidden, so labels never jump
-        // when the pointer enters the row.
-        let close_space = if removable { CLOSE_WIDTH } else { 0.0 };
-        let text_right = rect.right() - 6.0 - count_space - close_space;
-        let text_width = (text_right - cursor_x).max(0.0);
-        let visible =
-            crate::ui::preview_panel::utils::truncate_text_to_fit(label, text_width, &font, ui);
-        ui.painter().text(
-            egui::pos2(cursor_x, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            &visible,
-            font,
+        // Painted at its natural width: the row is wide enough by construction,
+        // so no ellipsis is needed (horizontal scrolling reaches the tail).
+        ui.painter().galley(
+            egui::pos2(cursor_x, rect.center().y - label_galley.size().y / 2.0),
+            label_galley,
             ui.visuals().text_color(),
         );
         if let Some(galley) = count_galley {
@@ -1116,5 +1122,61 @@ mod drag_probe {
         }
 
         assert!(drag_started || dragged, "row must report the drag");
+    }
+}
+
+#[cfg(test)]
+mod row_width_tests {
+    //! The dock page scrolls horizontally: a label wider than the viewport must
+    //! widen its row (instead of being cut), which is what makes the horizontal
+    //! scrollbar appear and reachable.
+    use super::{SCROLLBAR_GAP, row};
+    use eframe::egui;
+
+    fn row_width(label: &str, viewport_width: f32) -> f32 {
+        let ctx = egui::Context::default();
+        let mut width = 0.0;
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(viewport_width + 50.0, 200.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                ui.scope(|ui| {
+                    ui.set_max_width(viewport_width);
+                    let (response, _) = row(
+                        ui,
+                        egui::Id::new("row_width_probe"),
+                        label,
+                        0.0,
+                        None,
+                        0,
+                        false,
+                        false,
+                        false,
+                    );
+                    width = response.rect.width();
+                });
+            },
+        );
+        width
+    }
+
+    #[test]
+    fn long_labels_widen_the_row_for_horizontal_scrolling() {
+        let short = row_width("short", 200.0);
+        assert!(
+            (short - (200.0 - SCROLLBAR_GAP)).abs() < 0.5,
+            "a fitting label keeps the viewport width, got {short}"
+        );
+        let long_label = "very-long-folder-name-".repeat(12);
+        let long = row_width(&long_label, 200.0);
+        assert!(
+            long > 200.0,
+            "a long label must widen the row past the viewport, got {long}"
+        );
     }
 }
