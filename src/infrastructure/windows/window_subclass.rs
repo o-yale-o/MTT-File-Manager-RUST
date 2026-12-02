@@ -109,6 +109,16 @@ static SIZE_MOVE_STARTED: AtomicBool = AtomicBool::new(false);
 /// Current layout phase (atomic for lock-free read)
 static LAYOUT_PHASE: AtomicU8 = AtomicU8::new(0); // 0 = Normal
 
+/// Latched when the native title bar (caption) receives a press. Windows
+/// consumes such presses before egui sees them, so the UI polls this flag to
+/// drop keyboard focus owned by in-window widgets (e.g. the text preview).
+static NATIVE_CAPTION_CLICK: AtomicBool = AtomicBool::new(false);
+
+/// Take (and reset) the pending native-title-bar click flag.
+pub fn take_native_caption_click() -> bool {
+    NATIVE_CAPTION_CLICK.swap(false, Ordering::AcqRel)
+}
+
 /// Sidebar snapshot protected by mutex (written only on minimize)
 static SIDEBAR_SNAPSHOT: Mutex<SidebarSnapshot> = Mutex::new(SidebarSnapshot {
     left_width: 200.0,
@@ -360,6 +370,9 @@ extern "system" fn borderless_subclass_proc(
 
     if msg == WM_NCLBUTTONDOWN {
         redraw_suppression::note_non_client_press(hit_test::is_caption_code(wparam.0));
+        if hit_test::is_caption_code(wparam.0) {
+            NATIVE_CAPTION_CLICK.store(true, Ordering::Release);
+        }
     }
 
     // "Open in main app" requests from child tools and the Explorer integration.

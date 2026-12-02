@@ -324,14 +324,43 @@ pub fn handle_input(app: &mut ImageViewerApp, ctx: &egui::Context) {
             user_active = true;
         }
 
-        if !text_input_active && app.shortcuts.is_triggered(ShortcutAction::SelectAll, ctx) {
+        // The preview text area owns Ctrl+A / Ctrl+C while it has focus
+        // (user is drag-selecting text); let it handle them exclusively.
+        let preview_text_focus = crate::ui::preview_panel::text_preview::text_preview_has_focus();
+        let preview_text_selection =
+            crate::ui::preview_panel::text_preview::text_preview_has_selection();
+        // Any click outside the preview panel returns the focus to the main
+        // window (file list, toolbars, tab strip, other panes). Done here so
+        // it works even when the click switches away from a text preview.
+        // Native title-bar presses never reach egui, so their latched flag is
+        // checked alongside.
+        let caption_click =
+            crate::infrastructure::windows::window_subclass::take_native_caption_click();
+        if preview_text_focus
+            && (caption_click
+                || (ctx.input(|i| i.pointer.any_click())
+                    && !crate::ui::preview_panel::text_preview::preview_panel_contains_pointer(ctx)))
+        {
+            crate::ui::preview_panel::text_preview::clear_text_preview_focus(ctx);
+        }
+
+        if !text_input_active
+            && !preview_text_focus
+            && app.shortcuts.is_triggered(ShortcutAction::SelectAll, ctx)
+        {
             if app.select_all_current_items() {
                 app.last_input = crate::app::state::LastInput::Keyboard;
             }
             user_active = true;
         }
 
-        if !text_input_active && app.shortcuts.is_triggered(ShortcutAction::Copy, ctx) {
+        // Ctrl+C with a text selection in the focused preview copies the
+        // text (handled by the preview); without one, fall through so the
+        // selected file still copies.
+        if !text_input_active
+            && !(preview_text_focus && preview_text_selection)
+            && app.shortcuts.is_triggered(ShortcutAction::Copy, ctx)
+        {
             app.command_copy(None);
             user_active = true;
         }

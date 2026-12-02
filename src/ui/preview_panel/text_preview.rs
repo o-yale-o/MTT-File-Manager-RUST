@@ -120,6 +120,12 @@ fn expand_tabs(line: &str) -> String {
                 out.push(' ');
                 col += 1;
             }
+        } else if ch == '\n' {
+            // Tab stops are PER LINE (like MadEdit): the column counter must
+            // reset at every newline, or later lines inherit a growing offset
+            // and space-aligned code drifts apart.
+            out.push(ch);
+            col = 0;
         } else {
             out.push(ch);
             col += 1;
@@ -130,15 +136,21 @@ fn expand_tabs(line: &str) -> String {
 
 /// Win11-Explorer-style: show the file content read-only, white-paper look.
 pub fn render_text_preview(ui: &mut egui::Ui, path: &StdPath) {
+    // Publish the panel's screen rect: any window click outside it returns
+    // the focus to the main window.
+    *TEXT_PREVIEW_RECT.lock().unwrap() = Some(ui.max_rect());
+    *TEXT_PREVIEW_PATH.lock().unwrap() = Some(path.to_path_buf());
     let cached = cached_text(ui.ctx(), path);
 
-    let text = cached.text;
+    let text = cached.text.clone();
     if let Some(err) = &cached.error {
         ui.colored_label(egui::Color32::from_rgb(232, 17, 35), err);
         return;
     }
 
     let dark_mode = ui.visuals().dark_mode;
+    let mut focus_after = false;
+    let mut selection_after = false;
     // Paper-like background regardless of theme, like Explorer's text preview.
     let paper = if dark_mode {
         egui::Color32::from_rgb(24, 24, 24)
@@ -165,6 +177,10 @@ pub fn render_text_preview(ui: &mut egui::Ui, path: &StdPath) {
             // tab expansion changes byte lengths, so the raw-text index would
             // slice mid-character (crash on CJK files containing tabs).
             let (text, virt) = cached_expanded_with_lines(ui.ctx(), path, &text);
+            let sel_id = egui::Id::new("text_preview_selection").with(path.as_os_str());
+            let mut sel: TextSelection = ui
+                .ctx()
+                .data_mut(|d| d.get_temp(sel_id).unwrap_or_default());
             // Highlight small files only; huge files stay plain (same rule as
             // before) so a 100 MB log never runs a full syntect pass.
             let jobs = if cached.total_size <= VIRTUAL_THRESHOLD_BYTES as u64 {
@@ -177,10 +193,13 @@ pub fn render_text_preview(ui: &mut egui::Ui, path: &StdPath) {
                 ui,
                 path,
                 &text,
+                &cached.text,
                 &virt,
                 jobs.as_deref().map(Vec::as_slice),
                 folds.as_ref().map(|f| &f.model),
                 text_color,
+                paper,
+                &mut sel,
             );
             if let Some(header) = toggled {
                 if let Some(mut state) = folds.clone() {
@@ -189,7 +208,21 @@ pub fn render_text_preview(ui: &mut egui::Ui, path: &StdPath) {
                         .data_mut(|d| d.insert_temp(fold_state_id(path), state));
                 }
             }
+            focus_after = sel.focused;
+            selection_after = sel.ordered().is_some_and(|(a, c)| a != c);
+            ui.ctx().data_mut(|d| d.insert_temp(sel_id, sel));
         });
+
+    // NOTE: the focus ring is NOT drawn here — this ui lives inside the
+    // preview panel's outer scroll container, so a ring drawn here would
+    // scroll with the content. content.rs strokes the ring around the
+    // container's fixed viewport rect when `text_preview_has_focus()`.
+
+    // Mirror focus/selection to the process-wide atomics the global shortcut
+    // handler reads (Ctrl+A / Ctrl+C yield to the focused preview area).
+    use std::sync::atomic::Ordering::Relaxed;
+    TEXT_PREVIEW_FOCUS.store(focus_after, Relaxed);
+    TEXT_PREVIEW_HAS_SELECTION.store(selection_after, Relaxed);
 }
 
 /// Tab-expanded copy of the cached text plus its line index, cached per path.
@@ -282,14 +315,116 @@ fn load_fold_state(ctx: &egui::Context, path: &StdPath, text: &str) -> Option<Pr
 /// full scroll extent, then lays out only the lines currently inside the
 /// viewport each frame. A fixed line-number gutter stays pinned to the left
 /// edge while the text scrolls underneath it.
+#[derive(Clone, Default, Debug)]
+struct TextSelection {
+    /// (line_idx, char_idx in the EXPANDED line text)
+    anchor: Option<(usize, usize)>,
+    caret: Option<(usize, usize)>,
+    /// The preview text area owns Ctrl+A / Ctrl+C (focus ring drawn).
+    focused: bool,
+}
+
+// Focus state mirrored to process-wide atomics so the file list's global
+// shortcuts (Ctrl+A select all / Ctrl+C copy file) can yield to the preview.
+static TEXT_PREVIEW_FOCUS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static TEXT_PREVIEW_HAS_SELECTION: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+/// Screen rect of the whole preview panel (for click-outside focus checks).
+static TEXT_PREVIEW_RECT: std::sync::Mutex<Option<egui::Rect>> = std::sync::Mutex::new(None);
+/// Path of the file whose selection state is cached (click-outside clearing).
+static TEXT_PREVIEW_PATH: std::sync::Mutex<Option<std::path::PathBuf>> =
+    std::sync::Mutex::new(None);
+
+/// True when the pointer is inside the preview panel's on-screen rect.
+pub(crate) fn preview_panel_contains_pointer(ctx: &egui::Context) -> bool {
+    let rect = *TEXT_PREVIEW_RECT.lock().unwrap();
+    ctx.input(|i| i.pointer.latest_pos())
+        .zip(rect)
+        .is_some_and(|(p, r)| r.contains(p))
+}
+
+/// Drop the preview focus + selection (called on clicks outside the panel,
+/// which must return the focus to the main window / active file panel).
+pub(crate) fn clear_text_preview_focus(ctx: &egui::Context) {
+    use std::sync::atomic::Ordering::Relaxed;
+    TEXT_PREVIEW_FOCUS.store(false, Relaxed);
+    TEXT_PREVIEW_HAS_SELECTION.store(false, Relaxed);
+    let path = TEXT_PREVIEW_PATH.lock().unwrap().clone();
+    if let Some(path) = path {
+        let id = egui::Id::new("text_preview_selection").with(path.as_os_str());
+        ctx.data_mut(|d| {
+            if let Some(mut sel) = d.get_temp::<TextSelection>(id) {
+                sel.anchor = None;
+                sel.caret = None;
+                sel.focused = false;
+                d.insert_temp(id, sel);
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+static LAST_HIGHLIGHT_RECTS: std::sync::Mutex<Vec<egui::Rect>> = std::sync::Mutex::new(Vec::new());
+
+/// True when the preview text area currently owns the select/copy shortcuts.
+pub(crate) fn text_preview_has_focus() -> bool {
+    TEXT_PREVIEW_FOCUS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// True when the focused preview area has a non-empty selection (Ctrl+C
+/// should copy the text, not the selected file).
+pub(crate) fn text_preview_has_selection() -> bool {
+    TEXT_PREVIEW_HAS_SELECTION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+impl TextSelection {
+    fn ordered(&self) -> Option<((usize, usize), (usize, usize))> {
+        let (a, c) = self.anchor.zip(self.caret)?;
+        Some(if (a.0, a.1) <= (c.0, c.1) { (a, c) } else { (c, a) })
+    }
+
+    fn is_empty(&self) -> bool {
+        match self.ordered() {
+            None => true,
+            Some((a, c)) => a == c,
+        }
+    }
+}
+
+/// Expand one line, returning the display text plus, per display char, the
+/// index of its ORIGINAL char (a tab's whole expansion maps to the tab).
+fn expand_with_map(line: &str) -> (String, Vec<usize>) {
+    let mut out = String::with_capacity(line.len() + 16);
+    let mut map = Vec::with_capacity(line.len() + 16);
+    let mut col = 0usize;
+    for (idx, ch) in line.chars().enumerate() {
+        if ch == '\t' {
+            let next = (col / TAB_STOP_COLS + 1) * TAB_STOP_COLS;
+            while col < next {
+                out.push(' ');
+                map.push(idx);
+                col += 1;
+            }
+        } else {
+            out.push(ch);
+            map.push(idx);
+            col += 1;
+        }
+    }
+    (out, map)
+}
+
 fn render_virtual_text(
     ui: &mut egui::Ui,
     path: &StdPath,
     text: &str,
+    original: &str,
     virt: &VirtualLines,
     jobs: Option<&[Arc<egui::Galley>]>,
     folds: Option<&FoldModel>,
     text_color: egui::Color32,
+    paper: egui::Color32,
+    sel: &mut TextSelection,
 ) -> Option<usize> {
     // Fixed size: the preview always renders at PREVIEW_FONT_SIZE regardless
     // of the global Monospace text style.
@@ -329,7 +464,18 @@ fn render_virtual_text(
         }
         line.min(line_count.saturating_sub(1))
     };
+    let line_slice = |line_idx: usize| -> &str {
+        let start = virt.offsets[line_idx] as usize;
+        let end = virt.offsets[line_idx + 1] as usize;
+        let slice = &text[start..end];
+        slice
+            .strip_suffix('\n')
+            .unwrap_or(slice)
+            .strip_suffix('\r')
+            .unwrap_or(slice)
+    };
 
+    let sel_range = sel.ordered();
     let mut return_toggled: Option<usize> = None;
     egui::ScrollArea::both()
         .id_salt(("text_preview_virtual", path.as_os_str()))
@@ -343,23 +489,16 @@ fn render_virtual_text(
             let first = (((clip.top() - content_rect.top()) / row_h).floor().max(0.0)) as usize;
             let last = (((clip.bottom() - content_rect.top()) / row_h).ceil() as usize + 1)
                 .min(visible_rows);
-
-            // Gutter strip pinned to the clip's left edge (does NOT scroll
-            // horizontally). Painted AFTER the text so scrolled content slides
-            // underneath it, never over the numbers.
-            let gutter_bg = egui::Rect::from_min_size(
-                egui::pos2(clip.left(), clip.top()),
-                egui::vec2(gutter_w, clip.height()),
-            )
-            .intersect(content_rect);
+            let text_left = content_rect.left() + gutter_w;
             let painter = ui.painter();
+
+            // Per visible row: (display row, line idx, display text, galley).
+            let mut sel_rows: Vec<(usize, usize, String, Option<Arc<egui::Galley>>)> =
+                Vec::with_capacity((last.saturating_sub(first)).max(1));
+            let mut hi_rows = 0usize;
             for di in first..last {
                 let line_idx = map_line(di);
-                let start = virt.offsets[line_idx] as usize;
-                let end = virt.offsets[line_idx + 1] as usize;
-                let raw_line = &text[start..end];
-                let raw_line = raw_line.strip_suffix('\n').unwrap_or(raw_line);
-                let raw_line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+                let raw_line = line_slice(line_idx);
                 // Expand tabs per visible line (cheap: only what is on screen).
                 let expanded;
                 let line_text = if raw_line.contains('\t') {
@@ -369,27 +508,69 @@ fn render_virtual_text(
                     raw_line
                 };
                 let top = content_rect.top() + di as f32 * row_h;
-                if let Some(job) = jobs.and_then(|jobs| jobs.get(line_idx)) {
-                    painter.galley(
-                        egui::pos2(content_rect.left() + gutter_w, top),
-                        job.clone(),
-                        text_color,
-                    );
+                let galley = if let Some(job) = jobs.and_then(|jobs| jobs.get(line_idx)) {
+                    job.clone()
                 } else {
-                    let galley = painter.layout_no_wrap(
+                    painter.layout_no_wrap(
                         line_text.to_owned(),
                         font_id.clone(),
                         text_color,
-                    );
-                    painter.galley(
-                        egui::pos2(content_rect.left() + gutter_w, top),
-                        galley,
-                        text_color,
-                    );
+                    )
+                };
+                // Selection highlight under the text (ordered (start,end)).
+                if let Some(((sl, sc), (el, ec))) = sel_range {
+                    if line_idx >= sl && line_idx <= el {
+                        let c0 = if line_idx == sl { sc } else { 0 };
+                        let c1 = if line_idx == el {
+                            ec.min(line_text.chars().count())
+                        } else {
+                            line_text.chars().count()
+                        };
+                        if c1 > c0 {
+                            hi_rows += 1;
+                            // pos_from_cursor breaks for a cursor AT the line
+                            // end (index == glyph count → x falls back to 0,
+                            // producing a zero-width, culled rect): use the
+                            // galley's max x for the end-of-line boundary.
+                            let line_len = line_text.chars().count();
+                            let x0 = galley.pos_from_cursor(egui::text::CCursor::new(c0)).left();
+                            let x1 = if c1 >= line_len {
+                                galley.size().x
+                            } else {
+                                galley.pos_from_cursor(egui::text::CCursor::new(c1)).left()
+                            };
+                            let sel_rect = egui::Rect::from_min_max(
+                                egui::pos2(text_left + x0, top),
+                                egui::pos2(text_left + x1, top + row_h),
+                            );
+                            #[cfg(test)]
+                            LAST_HIGHLIGHT_RECTS.lock().unwrap().push(sel_rect);
+                            painter.rect_filled(
+                                sel_rect,
+                                0.0,
+                                ui.visuals().selection.bg_fill,
+                            );
+                        }
+                    }
                 }
+                painter.galley(
+                    egui::pos2(text_left, top),
+                    galley.clone(),
+                    text_color,
+                );
+                sel_rows.push((di, line_idx, line_text.to_owned(), Some(galley)));
             }
+
+            // Gutter strip pinned to the clip's left edge (does NOT scroll
+            // horizontally). Painted AFTER the text so scrolled content slides
+            // underneath it, never over the numbers.
+            let gutter_bg = egui::Rect::from_min_size(
+                egui::pos2(clip.left(), clip.top()),
+                egui::vec2(gutter_w, clip.height()),
+            )
+            .intersect(content_rect);
             if !gutter_bg.is_negative() {
-                painter.rect_filled(gutter_bg, 0.0, text_color.gamma_multiply(0.06));
+                painter.rect_filled(gutter_bg, 0.0, paper);
                 painter.line_segment(
                     [
                         egui::pos2(gutter_bg.right(), gutter_bg.top()),
@@ -442,7 +623,138 @@ fn render_virtual_text(
                     return_toggled = Some(header);
                 }
             }
+
+            // Text selection over the content area (gutter excluded).
+            let interact_rect = clip.intersect(content_rect);
+            let response = ui.interact(
+                interact_rect,
+                ui.id().with(("text_preview_sel", path.as_os_str())),
+                egui::Sense::click_and_drag(),
+            );
+            let pointer = response.interact_pointer_pos();
+            let hit = |p: egui::Pos2| -> Option<(usize, usize)> {
+                if p.x < text_left || first >= last {
+                    return None;
+                }
+                let di = (((p.y - content_rect.top()) / row_h).floor() as isize)
+                    .clamp(first as isize, (last - 1) as isize) as usize;
+                let line_idx = map_line(di);
+                if let Some((_, _, line_text, galley)) =
+                    sel_rows.iter().find(|(d, _, _, _)| *d == di)
+                {
+                    let col = galley
+                        .as_ref()
+                        .map(|g| g.cursor_from_pos(egui::vec2(p.x - text_left, 0.0)).index.0)
+                        .unwrap_or_else(|| {
+                            ((p.x - text_left) / char_w)
+                                .round()
+                                .max(0.0) as usize
+                        })
+                        .min(line_text.chars().count());
+                    return Some((line_idx, col));
+                }
+                None
+            };
+            // Clicking anywhere OUTSIDE the preview panel (file list, toolbar,
+            // other panels) returns the focus to the main window. Clicks on
+            // the gutter clear the selection as well.
+            if sel.focused && ui.input(|i| i.pointer.any_click()) {
+                let panel = TEXT_PREVIEW_RECT.lock().unwrap();
+                let inside_panel = ui
+                    .input(|i| i.pointer.latest_pos())
+                    .and_then(|p| panel.map(|r| r.contains(p)))
+                    .unwrap_or(false);
+                drop(panel);
+                let inside_text =
+                    inside_panel && pointer.map_or(false, |p| p.x >= text_left);
+                if !inside_text {
+                    sel.anchor = None;
+                    sel.caret = None;
+                    sel.focused = false;
+                }
+            }
+            let pressed = response.drag_started() || response.clicked();
+            let dragging = response.dragged();
+            if pressed {
+                if let Some(p) = pointer {
+                    if p.x >= text_left {
+                        if let Some(pos) = hit(p) {
+                            sel.anchor = Some(pos);
+                            sel.caret = Some(pos);
+                            sel.focused = true;
+                        }
+                    } else {
+                        sel.anchor = None;
+                        sel.caret = None;
+                        sel.focused = false;
+                    }
+                }
+            } else if dragging {
+                if let Some(p) = pointer {
+                    if let Some(pos) = hit(p) {
+                        sel.caret = Some(pos);
+                    }
+                }
+            }
+
+            // Escape clears the selection and gives the shortcuts back.
+            let escape_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            if escape_pressed && sel.focused {
+                sel.anchor = None;
+                sel.caret = None;
+                sel.focused = false;
+            }
         });
+
+    // Ctrl+A selects the whole (expanded) document; Ctrl+C copies with tabs
+    // restored from the original text.
+    let (copy_requested, select_all) = ui.input(|i| {
+        let copy = matches!(
+            i.events.iter().find(|e| matches!(e, egui::Event::Copy)),
+            Some(egui::Event::Copy)
+        );
+        (copy, i.key_pressed(egui::Key::A) && i.modifiers.ctrl)
+    });
+    if select_all && line_count > 0 {
+        let last = line_count - 1;
+        let len = line_slice(last).chars().count();
+        sel.anchor = Some((0, 0));
+        sel.caret = Some((last, len));
+    }
+    if copy_requested && !sel.is_empty() {
+        if let Some(((sl, sc), (el, ec))) = sel.ordered() {
+            let original_lines: Vec<&str> = original.split('\n').collect();
+            let mut parts: Vec<String> = Vec::new();
+            for line_idx in sl..=el {
+                let orig = original_lines.get(line_idx).copied().unwrap_or("");
+                let (expanded, map) = expand_with_map(orig);
+                let char_count = expanded.chars().count();
+                let c0 = if line_idx == sl {
+                    sc.min(char_count)
+                } else {
+                    0
+                };
+                let c1 = if line_idx == el {
+                    ec.min(char_count)
+                } else {
+                    char_count
+                };
+                let mut used: Vec<usize> =
+                    (c0..c1).map(|i| map.get(i).copied().unwrap_or(0)).collect();
+                used.sort_unstable();
+                used.dedup();
+                let chars: Vec<char> = orig.chars().collect();
+                parts.push(
+                    used.iter()
+                        .map(|&i| chars.get(i).copied().unwrap_or('\0'))
+                        .filter(|c| *c != '\0')
+                        .collect(),
+                );
+            }
+            ui.ctx().copy_text(parts.join("\n"));
+        }
+    }
+
     return_toggled
 }
 
@@ -793,12 +1105,14 @@ fn build_virtual_lines(text: &str) -> VirtualLines {
             line_tabs += 1;
         }
     }
-    // Final line without trailing newline.
+    // Final line without trailing newline. When the text ends with '\n' the
+    // last offset already equals text.len() — pushing again would create a
+    // phantom empty last line (broke selection limits and fold math).
     if line_start < text.len() {
         let len = text.len() - line_start;
         max_line_chars = max_line_chars.max(len + line_tabs * (TAB_STOP_COLS - 1));
+        offsets.push(text.len() as u32);
     }
-    offsets.push(text.len() as u32);
     VirtualLines {
         offsets,
         // Rough cap: multibyte chars overcount slightly; harmless for scroll extent.
@@ -931,12 +1245,190 @@ fn ansi_to_string(bytes: &[u8]) -> String {
 }
 
 #[cfg(test)]
+mod selection_tests {
+    use super::*;
+    use eframe::egui::{Context, Event, PointerButton, RawInput, Vec2};
+
+    /// Render the preview for `content` under the given file name and simulate
+    /// a press-drag-release inside the text area. Returns the selection state
+    /// that render_text_preview persisted for the path.
+    fn drag_select(file_name: &str, content: &str, from: egui::Pos2, to: egui::Pos2) -> TextSelection {
+        let dir = std::env::temp_dir().join(format!("mtt_sel_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(file_name);
+        std::fs::write(&path, content).unwrap();
+
+        let ctx = Context::default();
+        let mut t = 0.0f64;
+        let mut run = |events: Vec<Event>| {
+            t += 0.05;
+            let input = RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(800.0, 600.0),
+                )),
+                time: Some(t),
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                render_text_preview(ui, &path);
+            });
+        };
+        run(vec![]);
+        // Frame 1: press at `from`.
+        run(vec![
+            Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Default::default() },
+            Event::PointerMoved(from),
+        ]);
+        // Frames 2-4: drag towards `to`.
+        for step in 1..=3 {
+            let pos = egui::pos2(
+                from.x + (to.x - from.x) * (step as f32 / 3.0),
+                from.y + (to.y - from.y) * (step as f32 / 3.0),
+            );
+            run(vec![Event::PointerMoved(pos)]);
+        }
+        run(vec![
+            Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Default::default() },
+        ]);
+        run(vec![]);
+        let id = egui::Id::new("text_preview_selection").with(path.as_os_str());
+        let sel = ctx.data(|d| d.get_temp::<TextSelection>(id).unwrap_or_default());
+        let _ = std::fs::remove_file(&path);
+        sel
+    }
+
+    /// Regression: files whose extension has no syntax definition (e.g.
+    /// `*.ztrtoml.result`) use the plain rendering path and must be selectable
+    /// exactly like highlighted ones.
+    #[test]
+    fn plain_extension_files_are_drag_selectable() {
+        let content = "组 [sparrow]: 来源目录 D:/OpenSource/sparrow\n组 [sparrow]: 采集到 90 个文件\n输出文件: out.zip\n第四行内容\n第五行内容";
+        let from = egui::pos2(150.0, 30.0);
+        let to = egui::pos2(150.0, 60.0);
+        let sel = drag_select("probe.ztrtoml.result", content, from, to);
+        assert!(!sel.is_empty(), "plain file drag produced no selection: {sel:?}");
+        let sel2 = drag_select("probe.ztrtoml", "a\t= 1\nb\t= 2\nc\t= 3", from, to);
+        println!("plain sel = {sel:?}");
+        println!("highlighted sel = {sel2:?}");
+        assert!(!sel2.is_empty(), "highlighted file drag produced no selection: {sel2:?}");
+    }
+
+    /// The selection highlight must be PAINTED for both rendering paths.
+    /// Pre-set a selection, render one frame, tessellate, and count the
+    /// triangles painted with the selection background color.
+    #[test]
+    fn selection_highlight_is_painted_for_plain_and_highlighted_paths() {
+        let cases: [(&str, &str); 2] = [
+            ("probe.ztrtoml.result", "plain line one\nplain line two\nplain line three\n"),
+            ("probe.ztrtoml", "one\t= 1\ntwo\t= 2\nthree\t= 3\n"),
+        ];
+        for (file_name, content) in cases {
+            let dir = std::env::temp_dir().join(format!("mtt_sel_paint_{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(file_name);
+            std::fs::write(&path, content).unwrap();
+            let ctx = Context::default();
+            // Pre-set a selection: lines 0..=1, full width.
+            let sel_id = egui::Id::new("text_preview_selection").with(path.as_os_str());
+            ctx.data_mut(|d| {
+                d.insert_temp(
+                    sel_id,
+                    TextSelection {
+                        anchor: Some((0, 0)),
+                        caret: Some((1, 10)),
+                        focused: true,
+                    },
+                )
+            });
+            let mut t = 0.0f64;
+            let mut sel_color: Option<egui::Color32> = None;
+            let mut full_output: Option<egui::FullOutput> = None;
+            for _ in 0..2 {
+                t += 0.05;
+                let input = RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(800.0, 600.0),
+                    )),
+                    time: Some(t),
+                    ..Default::default()
+                };
+                let out = ctx.run_ui(input, |ui| {
+                    render_text_preview(ui, &path);
+                    sel_color = Some(ui.visuals().selection.bg_fill);
+                });
+                full_output = Some(out);
+            }
+            // Tessellate the whole output and look for the selection color.
+            let sel_color = sel_color.expect("run_ui never executed");
+            let shapes = ctx.tessellate(full_output.expect("run").shapes, 1.0);
+            let rects_drawn = LAST_HIGHLIGHT_RECTS.lock().unwrap().clone();
+            println!("rects drawn = {rects_drawn:?}");
+            let sel_vertices: Vec<_> = shapes
+                .iter()
+                .filter_map(|cs| match &cs.primitive {
+                    egui::epaint::Primitive::Mesh(mesh) => Some(mesh),
+                    _ => None,
+                })
+                .flat_map(|m| m.vertices.iter())
+                .filter(|v| v.color == sel_color)
+                .collect();
+            let state_sel = ctx.data(|d| d.get_temp::<TextSelection>(sel_id));
+            assert!(
+                !sel_vertices.is_empty(),
+                "{file_name}: selection highlight color {sel_color:?} never painted"
+            );
+            // Multi-row selection (lines 0..=1) must paint highlight vertices
+            // on BOTH rows: distinct y positions beyond one row height.
+            let min_y = sel_vertices.iter().map(|v| v.pos.y).fold(f32::INFINITY, f32::min);
+            let max_y = sel_vertices.iter().map(|v| v.pos.y).fold(f32::NEG_INFINITY, f32::max);
+            // Colors present in the FIRST selected row's band (diagnostics).
+            let row0_y0 = min_y - 24.0;
+            let row0_band: std::collections::BTreeMap<String, usize> = shapes
+                .iter()
+                .filter_map(|cs| match &cs.primitive {
+                    egui::epaint::Primitive::Mesh(mesh) => Some(mesh),
+                    _ => None,
+                })
+                .flat_map(|m| m.vertices.iter())
+                .filter(|v| v.pos.y >= row0_y0 && v.pos.y <= min_y)
+                .map(|v| format!("{:?}", v.color))
+                .fold(std::collections::BTreeMap::new(), |mut acc, c| {
+                    *acc.entry(c).or_insert(0) += 1;
+                    acc
+                });
+            assert!(
+                max_y - min_y > 24.0,
+                "{file_name}: highlight spans only {min_y}..{max_y}px — other rows not painted | sel_color={sel_color:?} | renderer: {state_sel:?} | row0band: {row0_band:?}"
+            );
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+#[cfg(test)]
 mod encoding_tests {
     #[test]
     fn sanitize_normalizes_line_endings_and_controls() {
         assert_eq!(super::sanitize_for_display("a\r\nb\rc\nd"), "a\nb\nc\nd");
         assert_eq!(super::sanitize_for_display("x\u{1}[31my\u{7}z"), "x [31my z");
         assert_eq!(super::sanitize_for_display("tab\tkept"), "tab\tkept");
+    }
+
+    /// Tab stops restart at every line start (MadEdit parity): whole-text
+    /// expansion must not inherit the running column from previous lines.
+    #[test]
+    fn expand_tabs_resets_the_column_counter_at_newlines() {
+        assert_eq!(super::expand_tabs("a\tb"), "a   b");
+        assert_eq!(super::expand_tabs("a\tb\ncc\td"), "a   b\ncc  d");
+        // The alignment case from the wild: two lines whose values line up
+        // only when each line's tab expands from its own column 0.
+        let expanded = super::expand_tabs("\tkey_a      = 1\n\tlonger_key = 2\n");
+        for line in expanded.lines() {
+            assert_eq!(line.find('='), Some(15), "line {line:?}");
+        }
     }
 
     /// A >256KB UTF-8 file cut mid-character must still decode as UTF-8

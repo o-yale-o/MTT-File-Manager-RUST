@@ -85,7 +85,7 @@ pub(super) fn render_preview_panel_layout(
             .show(root_ui, |ui| {
                 use crate::ui::preview_panel::{render_preview_panel, PreviewPanelAction};
 
-                egui::ScrollArea::vertical()
+                let preview_scroll_out = egui::ScrollArea::vertical()
                     .id_salt("preview_scroll")
                     .show(ui, |ui| {
                         ui.set_max_width(ui.available_width());
@@ -378,6 +378,26 @@ pub(super) fn render_preview_panel_layout(
                             });
                         }
                     });
+                // Focus ring for the preview text area (Ctrl+A / Ctrl+C
+                // ownership) — drawn OUTSIDE the scroll container so it stays
+                // fixed to the viewport instead of scrolling with the content.
+                // Same accent color + weight as the list's focus border.
+                if crate::ui::preview_panel::text_preview::text_preview_has_focus() {
+                    // Inflate vertically by the frame's top/bottom margin so
+                    // the ring's height matches the neighboring panes.
+                    let ring_rect = ui
+                        .max_rect()
+                        .expand2(egui::vec2(0.0, 8.0));
+                    ui.painter().rect_stroke(
+                        ring_rect,
+                        0.0,
+                        egui::Stroke::new(
+                            2.0,
+                            crate::ui::theme::accent_color(ui.ctx()),
+                        ),
+                        egui::StrokeKind::Inside,
+                    );
+                }
             });
     }
 }
@@ -982,12 +1002,17 @@ fn render_dual_panel(app: &mut ImageViewerApp, ui: &mut egui::Ui) {
     });
 
     // Draw the focus border after panel contents so thumbnails cannot paint over it.
-    ui.painter().rect_stroke(
-        active_rect.shrink(focus_stroke_margin),
-        0.0,
-        egui::Stroke::new(focus_stroke_width, focus_color),
-        egui::StrokeKind::Inside,
-    );
+    // Suppressed while the preview text area owns focus: two simultaneous
+    // focus rings in dual-panel mode are ambiguous. The active-panel state is
+    // untouched, so the border returns as soon as the preview focus ends.
+    if !crate::ui::preview_panel::text_preview::text_preview_has_focus() {
+        ui.painter().rect_stroke(
+            active_rect.shrink(focus_stroke_margin),
+            0.0,
+            egui::Stroke::new(focus_stroke_width, focus_color),
+            egui::StrokeKind::Inside,
+        );
+    }
 
     // ── Click-to-focus: detect click AFTER rendering so item interactions
     //    are processed first. Only primary-button clicks may switch focus;
