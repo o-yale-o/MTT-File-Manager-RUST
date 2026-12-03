@@ -181,13 +181,10 @@ pub fn render_text_preview(ui: &mut egui::Ui, path: &StdPath) {
             let mut sel: TextSelection = ui
                 .ctx()
                 .data_mut(|d| d.get_temp(sel_id).unwrap_or_default());
-            // Highlight small files only; huge files stay plain (same rule as
-            // before) so a 100 MB log never runs a full syntect pass.
-            let jobs = if cached.total_size <= VIRTUAL_THRESHOLD_BYTES as u64 {
-                highlighted_jobs(ui.ctx(), path, &text, dark_mode)
-            } else {
-                None
-            };
+            // Progressive highlighting for EVERY file size (MadEdit-style:
+            // only a bounded batch of lines is colored per frame, so huge
+            // files never stall a frame; uncolored lines render plain).
+            let jobs = highlighted_jobs(ui.ctx(), path, &text, dark_mode);
             let folds = load_fold_state(ui.ctx(), path, &text);
             let toggled = render_virtual_text(
                 ui,
@@ -825,6 +822,11 @@ fn selected_text(sel: &TextSelection, original: &str) -> Option<String> {
 /// Highlighted galley job per line, cached per path. `None` = no matching
 /// syntax (plain rendering). One `LayoutJob` per line lets the virtualized
 /// renderer paint only the visible lines while keeping syntect coloring.
+///
+/// Highlighting is PROGRESSIVE (MadEdit-style): only a bounded batch of lines
+/// is colored per frame and appended to the cached galley list, so a 100 MB
+/// log colors itself while you scroll without ever stalling a frame. Lines
+/// beyond the colored prefix render as plain text until the pass reaches them.
 #[allow(clippy::type_complexity)]
 fn highlighted_jobs(
     ctx: &egui::Context,
@@ -839,81 +841,167 @@ fn highlighted_jobs(
         .with(ext.as_str())
         .with(dark_mode);
 
-    // NOTE: never nest `ctx.fonts_mut` inside `ctx.data_mut` (or vice versa):
-    // both take egui's inner write lock, so nesting deadlocks the UI thread.
-    // Sequence them instead: read cache → build → lay out → write cache.
-    let cache_hit = ctx.data_mut(|d| d.get_temp::<Arc<Vec<Arc<egui::Galley>>>>(id));
-    if let Some(hit) = cache_hit {
-        return Some(hit);
+    // syntect's `HighlightLines` is NOT Send/Sync (onig regex raw pointers),
+    // so the sequential state lives in a UI-thread-local table (egui only ever
+    // renders on one thread); egui's temp map keeps the Send+Sync galley
+    // snapshot.
+    thread_local! {
+        static LAZY_STATES: std::cell::RefCell<
+            std::collections::HashMap<egui::Id, LazyHighlight>,
+        > = std::cell::RefCell::new(std::collections::HashMap::new());
     }
-    let built = build_highlight_jobs(text, &ext, dark_mode).map(|jobs| {
-        // Lay out every line job in ONE fonts lock acquisition (per-line
-        // acquisitions would churn the lock thousands of times on big files).
-        Arc::new(ctx.fonts_mut(|fonts| {
-            jobs.into_iter()
-                .map(|job| fonts.layout_job(Arc::unwrap_or_clone(job)))
-                .collect::<Vec<Arc<egui::Galley>>>()
-        }))
-    });
-    if let Some(jobs) = &built {
-        let jobs = jobs.clone();
-        ctx.data_mut(|d| d.insert_temp(id, jobs));
+    LAZY_STATES.with(|states| {
+        let mut map = states.borrow_mut();
+        // Bound the table: highlighting restarts for all entries when a long
+        // session cycles through many previews (a cheap, bounded rebuild).
+        if map.len() > 64 {
+            map.clear();
+        }
+        let lazy = map.entry(id).or_insert(LazyHighlight {
+            galleys: Vec::new(),
+            highlighter: None,
+            done: false,
+        });
+        if lazy.highlighter.is_none() && lazy.galleys.is_empty() {
+            let syntax = find_preview_syntax(text, &ext, syntax_set())?;
+            lazy.highlighter = Some(syntect::easy::HighlightLines::new(
+                syntax,
+                preview_theme(dark_mode),
+            ));
+        }
+        if !lazy.done {
+            let jobs = lazy.advance(text, HIGHLIGHT_BATCH_LINES);
+            // Lay out the batch in ONE fonts lock acquisition (per-line
+            // acquisitions would churn the lock thousands of times).
+            let galleys = ctx.fonts_mut(|fonts| {
+                jobs.into_iter()
+                    .map(|job| fonts.layout_job(job))
+                    .collect::<Vec<_>>()
+            });
+            lazy.galleys.extend(galleys);
+        }
+        Some(Arc::new(lazy.galleys.clone()))
+    })
+}
+
+/// Lines colored per frame while the progressive highlight pass catches up.
+const HIGHLIGHT_BATCH_LINES: usize = 1000;
+
+/// Per-file progressive highlight state, cached in the egui temp map.
+struct LazyHighlight {
+    /// One galley per colored line; lines beyond render as plain text.
+    galleys: Vec<Arc<egui::Galley>>,
+    /// Sequential syntect state; `None` is never used (cache only built with
+    /// a resolved syntax).
+    highlighter: Option<syntect::easy::HighlightLines<'static>>,
+    done: bool,
+}
+
+impl LazyHighlight {
+    /// Color up to `max` further lines of `text`, returning their jobs. A
+    /// line whose grammar pass FAILS (syntect ParseError, e.g. the PowerShell
+    /// grammar choking on C# inside a here-string) falls back to plain theme
+    /// foreground for THAT line only — MadEdit does the same: one bad line
+    /// never blanks the color of the whole file.
+    fn advance(&mut self, text: &str, max: usize) -> Vec<egui::text::LayoutJob> {
+        use syntect::util::LinesWithEndings;
+
+        let total = text.lines().count();
+        let start = self.galleys.len();
+        if start >= total {
+            self.done = true;
+            return Vec::new();
+        }
+        let end = (start + max).min(total);
+        let font_id = egui::FontId::monospace(PREVIEW_FONT_SIZE);
+        let highlighter = match self.highlighter.as_mut() {
+            Some(h) => h,
+            None => return Vec::new(),
+        };
+        let syntax_set = syntax_set();
+        let mut jobs = Vec::with_capacity(end - start);
+        for line in LinesWithEndings::from(text).skip(start).take(end - start) {
+            let job = match highlighter.highlight_line(line, syntax_set) {
+                Ok(ranges) => ranges_to_job(&ranges, &font_id),
+                Err(_) => {
+                    // Per-line fallback: plain theme foreground, keep going.
+                    let style = syntect::highlighting::Style::default();
+                    ranges_to_job(&[(style, line)], &font_id)
+                }
+            };
+            jobs.push(job);
+        }
+        if end >= total {
+            self.done = true;
+        }
+        jobs
     }
-    built
+}
+
+/// `&'static` preview theme (dark or light), stored once.
+fn preview_theme(dark_mode: bool) -> &'static syntect::highlighting::Theme {
+    static THEME_LIGHT: std::sync::OnceLock<syntect::highlighting::Theme> = std::sync::OnceLock::new();
+    static THEME_DARK: std::sync::OnceLock<syntect::highlighting::Theme> = std::sync::OnceLock::new();
+    if dark_mode {
+        THEME_DARK.get_or_init(|| {
+            syntect::highlighting::ThemeSet::load_defaults().themes["base16-ocean.dark"].clone()
+        })
+    } else {
+        THEME_LIGHT.get_or_init(|| {
+            syntect::highlighting::ThemeSet::load_defaults().themes["base16-ocean.light"].clone()
+        })
+    }
+}
+
+/// Convert one line's syntect style ranges into an egui `LayoutJob`.
+fn ranges_to_job(
+    ranges: &[(syntect::highlighting::Style, &str)],
+    font_id: &egui::FontId,
+) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    for (style, chunk) in ranges {
+        // Strip trailing newline chunk text to keep the galley tidy.
+        let chunk = chunk.trim_end_matches(['\r', '\n']);
+        if chunk.is_empty() {
+            continue;
+        }
+        job.append(
+            chunk,
+            0.0,
+            egui::TextFormat {
+                font_id: font_id.clone(),
+                color: egui::Color32::from_rgb(style.foreground.r, style.foreground.g, style.foreground.b),
+                ..Default::default()
+            },
+        );
+    }
+    job
 }
 
 /// Build one colored `LayoutJob` per line using syntect's default theme sets.
 /// Returns `None` when no syntax definition matches (extension or content).
+/// A per-line grammar failure falls back to plain text for that line only.
 fn build_highlight_jobs(
     text: &str,
     ext: &str,
     dark_mode: bool,
 ) -> Option<Vec<Arc<egui::text::LayoutJob>>> {
-    use syntect::easy::HighlightLines;
-    use syntect::highlighting::{Theme, ThemeSet};
-
-    static THEME_LIGHT: std::sync::OnceLock<Theme> = std::sync::OnceLock::new();
-    static THEME_DARK: std::sync::OnceLock<Theme> = std::sync::OnceLock::new();
-
-    let theme = if dark_mode {
-        THEME_DARK.get_or_init(|| ThemeSet::load_defaults().themes["base16-ocean.dark"].clone())
-    } else {
-        THEME_LIGHT
-            .get_or_init(|| ThemeSet::load_defaults().themes["base16-ocean.light"].clone())
-    };
-
+    let theme = preview_theme(dark_mode);
     let syntax_set = syntax_set();
     let syntax = find_preview_syntax(text, ext, syntax_set)?;
 
-    let mut highlighter = HighlightLines::new(syntax, theme);
+    let mut highlighter = syntect::easy::HighlightLines::new(syntax, theme);
     let mut jobs = Vec::new();
     let font_id = egui::FontId::monospace(PREVIEW_FONT_SIZE);
 
     for line in syntect::util::LinesWithEndings::from(text) {
-        let ranges = highlighter
-            .highlight_line(line, syntax_set)
-            .ok()?;
-        let mut job = egui::text::LayoutJob::default();
-        for (style, chunk) in ranges {
-            // Strip trailing newline chunk text to keep the galley tidy.
-            let chunk = chunk.trim_end_matches(['\r', '\n']);
-            if chunk.is_empty() {
-                continue;
+        let job = match highlighter.highlight_line(line, syntax_set) {
+            Ok(ranges) => ranges_to_job(&ranges, &font_id),
+            Err(_) => {
+                let style = syntect::highlighting::Style::default();
+                ranges_to_job(&[(style, line)], &font_id)
             }
-            job.append(
-                chunk,
-                0.0,
-                egui::TextFormat {
-                    font_id: font_id.clone(),
-                    color: egui::Color32::from_rgb(
-                        style.foreground.r,
-                        style.foreground.g,
-                        style.foreground.b,
-                    ),
-                    ..Default::default()
-                },
-            );
-        }
+        };
         jobs.push(Arc::new(job));
     }
     Some(jobs)
@@ -1759,6 +1847,26 @@ mod makefile_tests {
         );
         assert!(jobs.is_some(), "makefile highlight jobs must build");
         assert_eq!(jobs.as_ref().unwrap().len(), 7, "one job per line");
+    }
+}
+
+#[cfg(test)]
+mod ps1_probe {
+    /// Regression: the PowerShell grammar throws a syntect ParseError on
+    /// `using System…;` (C# inside a here-string — real case: runTest.ps1).
+    /// One bad line must fall back to plain text for THAT line only and the
+    /// file must still get full per-line color jobs.
+    #[test]
+    fn powershell_grammar_error_on_one_line_does_not_blank_the_file() {
+        let script = "# head\nparam([int[]]$Indexes = @())\n@'\nusing System.Runtime.InteropServices;\n'@\nGet-ChildItem\n";
+        let jobs = super::build_highlight_jobs(script, "ps1", true);
+        let jobs = jobs.expect("ps1 highlight jobs must build despite a grammar ParseError");
+        assert_eq!(jobs.len(), script.lines().count(), "one job per line");
+        let colors: std::collections::BTreeSet<String> = jobs
+            .iter()
+            .flat_map(|job| job.sections.iter().map(|s| format!("{:?}", s.format.color)))
+            .collect();
+        assert!(colors.len() > 1, "file must still be colored: {colors:?}");
     }
 }
 
