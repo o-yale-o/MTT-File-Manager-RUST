@@ -205,13 +205,21 @@ pub fn render_markdown_preview(ui: &mut egui::Ui, path: &StdPath) {
                     .max_image_width(Some(ui.available_width() as usize))
                     .show(ui, &mut guard, &md);
             } else {
-                for piece in &pieces {
+                for (piece_index, piece) in pieces.iter().enumerate() {
                     match &piece.seg {
                         Segment::Markdown(md) => {
                             let md = markdown_pipeline(md, path.parent());
-                            CommonMarkViewer::new()
-                    .max_image_width(Some(ui.available_width() as usize))
-                    .show(ui, &mut guard, &md);
+                            // MadEdit mdpreview.rs: every markdown block needs its
+                            // OWN ui id — egui_commonmark numbers tables (`_table`
+                            // + counter) from 0 inside each `show`, so two blocks
+                            // sharing one id give their tables the SAME Grid id and
+                            // egui shares the cached column widths → cell text from
+                            // different tables paints on top of each other.
+                            ui.push_id(piece_index, |ui| {
+                                CommonMarkViewer::new()
+                                    .max_image_width(Some(ui.available_width() as usize))
+                                    .show(ui, &mut guard, &md);
+                            });
                         }
                         Segment::Mermaid(src) => {
                             render_mermaid_block(ui, src, dark_mode, avail_width);
