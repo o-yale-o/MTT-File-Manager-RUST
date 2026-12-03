@@ -101,7 +101,9 @@ coverage/
 /vendor/winit/target/
 !/vendor/winit-pre/
 !/vendor/winit-pre/**
-
+!/vendor/betteroffice-docx-raster/
+!/vendor/betteroffice-docx-raster/**
+/vendor/betteroffice-docx-raster/Cargo.lock
 # ============================================
 # Other Project-Specific Files
 # ============================================

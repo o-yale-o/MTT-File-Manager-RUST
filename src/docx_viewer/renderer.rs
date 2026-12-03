@@ -1,4 +1,4 @@
-use std::path::Path;
+﻿use std::path::Path;
 use std::sync::Arc;
 
 use docx_edit::{seed_from_docx, EngineSession};
@@ -361,7 +361,7 @@ mod cjk_font_probe {
 
     #[test]
     fn probe_real_docx_fonts_and_scripts() {
-        let path = Path::new(r"E:\doc\软著\丰铭-上位机通讯中间件V1 软件著作权申请\丰铭上位机通讯中间件V1 设计说明书.docx");
+        let path = Path::new(r"E:\doc\杞憲\涓伴摥-涓婁綅鏈洪€氳涓棿浠禫1 杞欢钁椾綔鏉冪敵璇穃涓伴摥涓婁綅鏈洪€氳涓棿浠禫1 璁捐璇存槑涔?docx");
         if !path.exists() {
             return;
         }
@@ -372,10 +372,10 @@ mod cjk_font_probe {
                 return;
             }
         };
-        // 通过渲染第0页触发字体链
+        // 閫氳繃娓叉煋绗?椤佃Е鍙戝瓧浣撻摼
         let _ = renderer.render_page(0);
         let dl = renderer.search_display_list();
-        // 统计 display list 里的字体链 id 使用情况（简单打印页面数量即可）
+        // 缁熻 display list 閲岀殑瀛椾綋閾?id 浣跨敤鎯呭喌锛堢畝鍗曟墦鍗伴〉闈㈡暟閲忓嵆鍙級
         println!("pages: {}", dl.pages.len());
         let page = renderer.render_page(0).unwrap();
         println!("page0 pixels: {}x{} skipped_images={}", page.width, page.height, page.skipped_images);
@@ -388,7 +388,7 @@ mod cjk_requirements_probe {
 
     #[test]
     fn probe_font_requirements() {
-        let path = Path::new(r"E:\doc\软著\丰铭-上位机通讯中间件V1 软件著作权申请\丰铭上位机通讯中间件V1 设计说明书.docx");
+        let path = Path::new(r"E:\doc\杞憲\涓伴摥-涓婁綅鏈洪€氳涓棿浠禫1 杞欢钁椾綔鏉冪敵璇穃涓伴摥涓婁綅鏈洪€氳涓棿浠禫1 璁捐璇存槑涔?docx");
         if !path.exists() {
             return;
         }
@@ -432,3 +432,4 @@ mod font_register_probe {
         }
     }
 }
+
