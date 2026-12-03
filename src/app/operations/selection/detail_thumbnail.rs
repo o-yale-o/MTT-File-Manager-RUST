@@ -3,7 +3,6 @@
 use crate::app::state::ImageViewerApp;
 use crate::domain::file_entry::FileEntry;
 use crate::infrastructure::diagnostic_logger::{diag_info, field_u64};
-use crate::ui::preview_panel::ts_preview::{self, Status as TsStatus};
 use eframe::egui;
 use std::path::PathBuf;
 
@@ -18,12 +17,10 @@ fn best_effort_texture_available(
 
 impl ImageViewerApp {
     pub fn ensure_detail_panel_thumbnail_for_file(&mut self, file: &FileEntry) {
-        let is_media = ts_preview::classify(&self.ui_ctx, file)
-            .map_or_else(|| file.is_media(), |status| status == TsStatus::Video);
         self.ensure_detail_panel_thumbnail_request(
             file.path.clone(),
             file.modified,
-            is_media,
+            file.is_media(),
             crate::domain::thumbnail::detail_preview_size(&file.path),
         );
     }

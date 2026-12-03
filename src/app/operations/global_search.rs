@@ -146,6 +146,9 @@ impl ImageViewerApp {
                 );
                 self.sync_global_search_status_tracking();
             }
+            InitialIndexingNoticeEvent::CacheReused => {
+                self.sync_global_search_status_tracking();
+            }
         }
 
         self.persist_initial_indexing_completion();
