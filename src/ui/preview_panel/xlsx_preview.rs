@@ -268,13 +268,17 @@ pub fn render_xlsx_preview(ui: &mut egui::Ui, ctx: &egui::Context, path: &Path) 
         // Data table in a fixed-height viewport so the sheet tabs below stay
         // pinned at the bottom of the panel (Office-style).
         let table_height = (ui.available_height() - 70.0).max(120.0);
-        let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
-        let zoom = state.zoom();
+        let grid = ui.visuals().widgets.noninteractive.bg_stroke;
         egui::ScrollArea::both()
             .id_salt(("xlsx_preview_table", path.as_os_str()))
             .auto_shrink([false, false])
             .max_height(table_height)
             .show(ui, |ui| {
+                // Excel-like grid: neighbouring cells must sit flush against
+                // each other, otherwise the separator lines can never join.
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                let zoom = state.zoom();
+                let row_height = (24.0 * zoom).max(18.0);
                 let mut table = TableBuilder::new(ui)
                     .striped(true)
                     .vscroll(false)
@@ -282,14 +286,21 @@ pub fn render_xlsx_preview(ui: &mut egui::Ui, ctx: &egui::Context, path: &Path) 
                 table = table.column(Column::auto().resizable(false));
                 // Column width = longest content scaled by zoom (fonts and
                 // widths scale together); resizable lets the user adjust.
-                let zoom = state.zoom();
                 for c in 0..state.max_cols {
                     let chars = *state.col_chars.get(c).unwrap_or(&8) as f32;
                     let w = (chars * 9.0 * zoom + 18.0).clamp(36.0, 1200.0);
                     table = table.column(Column::initial(w).resizable(true));
                 }
+                // Grid lines are painted per ROW, not per cell: only then do
+                // the vertical separators span a row that grew taller than its
+                // nominal height (wrapped text), and the horizontal separators
+                // join seamlessly across every column.
+                let mut cell_rects: Vec<egui::Rect> = Vec::with_capacity(state.max_cols + 2);
+                let mut separators: Vec<f32> = Vec::with_capacity(state.max_cols + 2);
+                let mut painter: Option<egui::Painter> = None;
+                let mut row_bottom = 0.0f32;
                 table
-                    .header((24.0 * state.zoom()).max(18.0), |mut header| {
+                    .header(row_height, |mut header| {
                         header.col(|ui| {
                             ui.strong("行");
                         });
@@ -301,39 +312,45 @@ pub fn render_xlsx_preview(ui: &mut egui::Ui, ctx: &egui::Context, path: &Path) 
                     })
                     .body(|mut body| {
                         for (row_idx, row) in state.rows.iter().enumerate() {
-                            body.row((24.0 * state.zoom()).max(18.0), |mut row| {
-                                row.col(|ui| {
+                            cell_rects.clear();
+                            row_bottom = 0.0;
+                            body.row(row_height, |mut table_row| {
+                                let (used, _) = table_row.col(|ui| {
+                                    cell_rects.push(ui.max_rect());
+                                    painter = Some(ui.painter().clone());
                                     ui.label(
                                         egui::RichText::new(format!("{}", row_idx + 1))
                                             .small()
                                             .weak(),
                                     );
                                 });
+                                row_bottom = row_bottom.max(used.bottom());
                                 for c in 0..state.max_cols {
-                                    row.col(|ui| {
-                                        let text = state
-                                            .rows
-                                            .get(row_idx)
-                                            .and_then(|r| r.get(c))
-                                            .cloned()
-                                            .unwrap_or_default();
-                                        // Visible cell grid: a boxed frame per
-                                        // cell (egui tables draw no lines).
-                                        egui::Frame::new()
-                                            .stroke(stroke)
-                                            .inner_margin(egui::Margin::symmetric(4, 3))
-                                            .show(ui, |ui| {
-                                                if text.is_empty() {
-                                                    ui.label(" ");
-                                                } else {
+                                    let text = row.get(c).cloned().unwrap_or_default();
+                                    let (used, _) = table_row.col(|ui| {
+                                        cell_rects.push(ui.max_rect());
+                                        if !text.is_empty() {
+                                            // Padding only — no per-cell box:
+                                            // the grid lines mark the cells.
+                                            egui::Frame::new()
+                                                .inner_margin(egui::Margin::symmetric(4, 3))
+                                                .show(ui, |ui| {
                                                     ui.label(
                                                         egui::RichText::new(text)
                                                             .size((13.0 * zoom).max(9.0)),
                                                     );
-                                                }
-                                            });
+                                                });
+                                        }
                                     });
+                                    row_bottom = row_bottom.max(used.bottom());
                                 }
+                                paint_grid_row(
+                                    &painter,
+                                    &cell_rects,
+                                    &mut separators,
+                                    row_bottom,
+                                    grid,
+                                );
                             });
                         }
                     });
@@ -382,6 +399,62 @@ pub fn render_xlsx_preview(ui: &mut egui::Ui, ctx: &egui::Context, path: &Path) 
     ctx.data_mut(|d| d.insert_temp(id, state));
 }
 
+/// Geometry of one grid row: `(top, bottom, x_start, x_end)`.
+///
+/// `cell_rects` holds the *nominal* cell rects of the row (full column width,
+/// nominal row height) and `row_bottom` the row's real bottom — a cell whose
+/// wrapped text is taller than the nominal height grows the whole row.
+/// The x position of every vertical separator (one per column boundary plus the
+/// right edge of the last cell) is pushed into `separators`.
+fn grid_row_geometry(
+    cell_rects: &[egui::Rect],
+    row_bottom: f32,
+    separators: &mut Vec<f32>,
+) -> Option<(f32, f32, f32, f32)> {
+    let first = cell_rects.first()?;
+    let last = cell_rects.last()?;
+    separators.clear();
+    separators.extend(cell_rects.iter().skip(1).map(egui::Rect::left));
+    separators.push(last.right());
+    Some((
+        first.top(),
+        row_bottom.max(first.bottom()),
+        first.left(),
+        last.right(),
+    ))
+}
+
+/// Paint one row of the Excel-like grid: a horizontal separator on the row's
+/// top and bottom edge plus a vertical separator on every column boundary
+/// (including the right edge of the last cell). Painted per row so the vertical
+/// lines follow the row's real (auto-grown) height.
+fn paint_grid_row(
+    painter: &Option<egui::Painter>,
+    cell_rects: &[egui::Rect],
+    separators: &mut Vec<f32>,
+    row_bottom: f32,
+    stroke: egui::Stroke,
+) {
+    let Some(painter) = painter.as_ref() else {
+        return;
+    };
+    let Some((top, bottom, x_start, x_end)) = grid_row_geometry(cell_rects, row_bottom, separators)
+    else {
+        return;
+    };
+    let snap = |v: f32| {
+        let pp = painter.ctx().pixels_per_point().max(0.5);
+        ((v * pp).round() + 0.5) / pp // centre a 1px line on a physical pixel
+    };
+    let (top, bottom) = (snap(top), snap(bottom));
+    let (x_start, x_end) = (snap(x_start), snap(x_end));
+    painter.hline(x_start..=x_end, top, stroke);
+    painter.hline(x_start..=x_end, bottom, stroke);
+    for x in separators.iter() {
+        painter.vline(snap(*x), top..=bottom, stroke);
+    }
+}
+
 /// Bottom sheet tab bar (Office-style). Returns the clicked sheet index.
 fn render_sheet_tabs(
     ui: &mut egui::Ui,
@@ -417,4 +490,51 @@ fn render_sheet_tabs(
         });
     });
     clicked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cell(x: f32, y: f32, w: f32, h: f32) -> egui::Rect {
+        egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h))
+    }
+
+    /// The preview no longer draws a box per cell, so the grid must separate
+    /// every column boundary and span the row's real height (a wrapped cell
+    /// grows the whole row taller than the nominal row height).
+    #[test]
+    fn grid_row_separates_every_column_and_follows_a_grown_row() {
+        let cells = [
+            cell(0.0, 10.0, 40.0, 20.0),
+            cell(40.0, 10.0, 60.0, 20.0),
+            cell(100.0, 10.0, 30.0, 20.0),
+        ];
+        let mut separators = Vec::new();
+        let (top, bottom, x_start, x_end) =
+            grid_row_geometry(&cells, 80.0, &mut separators).expect("geometry");
+
+        assert_eq!((top, x_start, x_end), (10.0, 0.0, 130.0));
+        assert_eq!(bottom, 80.0, "a grown row reaches the tallest cell");
+        // One separator per column boundary plus the right edge of the last cell.
+        assert_eq!(separators, vec![40.0, 100.0, 130.0]);
+
+        // Without content growth the row stops at its nominal height.
+        let (_, bottom, _, _) = grid_row_geometry(&cells, 0.0, &mut separators).expect("geometry");
+        assert_eq!(bottom, 30.0);
+
+        // A new row replaces the previous separators instead of appending.
+        let single = [cell(5.0, 0.0, 25.0, 12.0)];
+        let (_, _, x_start, x_end) =
+            grid_row_geometry(&single, 0.0, &mut separators).expect("geometry");
+        assert_eq!((x_start, x_end), (5.0, 30.0));
+        assert_eq!(separators, vec![30.0]);
+    }
+
+    #[test]
+    fn grid_row_without_cells_has_no_geometry() {
+        let mut separators = Vec::new();
+        assert_eq!(grid_row_geometry(&[], 10.0, &mut separators), None);
+        assert!(separators.is_empty());
+    }
 }
