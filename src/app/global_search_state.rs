@@ -150,6 +150,19 @@ pub struct GlobalSearchState {
     pub requested_limit: u32,
     pub has_more_results: bool,
     pub available: bool,
+    /// Set while the service has been observed unavailable; `None` before the
+    /// first status response or whenever the service answers again. Used to
+    /// distinguish "indexing" from "the service is simply not running".
+    pub service_missing_since: Option<Instant>,
+    /// Elevated service install (toast button) is running; blocks re-clicks.
+    pub service_install_in_flight: bool,
+    /// Result channel of the elevated install, fed by the worker thread and
+    /// drained by the notification UI once per frame.
+    pub service_install_rx:
+        Option<std::sync::mpsc::Receiver<Result<(), String>>>,
+    /// The "service not running" warning toast is on screen; clear it as soon
+    /// as the service answers again.
+    pub service_missing_warning_active: bool,
     pub last_check: Instant,
     pub last_status_received_at: Instant,
     pub last_progress_advance_at: Instant,
@@ -285,6 +298,10 @@ impl GlobalSearchState {
             requested_limit: 500,
             has_more_results: false,
             available: false,
+            service_missing_since: None,
+            service_install_in_flight: false,
+            service_install_rx: None,
+            service_missing_warning_active: false,
             last_check: Instant::now(),
             last_status_received_at: Instant::now(),
             last_progress_advance_at: Instant::now(),

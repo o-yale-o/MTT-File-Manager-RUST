@@ -386,10 +386,22 @@ impl StartupPreferences {
                     .collect()
             })
             .unwrap_or_default();
+        // Installed setups: the installer's generation distinguishes a fresh /
+        // intentionally rebuilt index from an already-completed one. Portable
+        // setups have no installer generation — always track (the notice stays
+        // silent on its own: completed indexes resolve to CacheReused, and an
+        // offline service shows the dedicated warning instead).
         let initial_indexing_notice_generation =
-            crate::infrastructure::windows::read_installer_installation_generation().filter(
-                |generation| prefs.get("initial_indexing_completed_generation") != Some(generation),
-            );
+            match crate::infrastructure::windows::read_installer_installation_generation() {
+                Some(generation)
+                    if prefs.get("initial_indexing_completed_generation")
+                        == Some(&generation) =>
+                {
+                    None
+                }
+                Some(generation) => Some(generation),
+                None => Some("portable".to_string()),
+            };
         let saved_tab_session = prefs
             .get("tab_session")
             .and_then(|value| crate::tabs::TabManagerSession::from_json(value));

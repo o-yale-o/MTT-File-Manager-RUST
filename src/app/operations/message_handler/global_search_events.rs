@@ -104,6 +104,11 @@ impl ImageViewerApp {
                         || status_volumes_changed(&self.global_search.status_volumes, &volumes);
 
                     self.global_search.available = available;
+                    self.global_search.service_missing_since = if available {
+                        None
+                    } else {
+                        self.global_search.service_missing_since.or(Some(now))
+                    };
                     self.global_search.total_indexed = total_indexed;
                     self.global_search.session_total_indexed = session_total_indexed;
                     self.global_search.indexing_in_progress = indexing_in_progress;

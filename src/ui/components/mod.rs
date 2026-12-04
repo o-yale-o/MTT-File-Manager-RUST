@@ -27,6 +27,7 @@ pub(crate) mod release_notes;
 pub(crate) mod selection_controls;
 pub mod settings_ui;
 pub mod settings_window;
+pub mod search_service_settings;
 pub mod shortcut_settings;
 pub mod startup_date_settings;
 pub(crate) mod status_bar_size_controls;

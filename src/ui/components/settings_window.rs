@@ -205,6 +205,8 @@ pub fn render_settings_window(
                                             minimize_to_tray_changed |= general.minimize_to_tray_changed;
                                             default_file_manager_action = general.default_file_manager_action;
                                             win_e_action = general.win_e_action;
+                                            ui.add_space(12.0);
+                                            crate::ui::components::search_service_settings::render_search_service_section(ui, app);
                                         }
                                         SettingsSection::Appearance => {
                                             theme_changed |= crate::ui::components::appearance_settings::render_appearance_page(ui, app);

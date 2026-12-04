@@ -170,6 +170,23 @@
    - 冲突文件若「本地相对基准零改动」→ 可直接取 theirs，脚本化处理；
    - 若上游提交改动了**本地根本没采用的文件**（例如上游 TS 预览的 `ts_preview.rs`），
      不能 `checkout --theirs`，要 `git rm` 掉，否则会带回一堆孤儿模块；
-   - cherry-pick 断在冲突里时，不要用 `--skip` 后直接重跑循环：用 `--abort` 清场，
-     并把该提交从待挑列表里删掉，否则循环会反复重试同一个提交。
+     ——批次 3 教训：`4950d743` 的 `scan_schedule.rs` 就这样被误删，且因
+     **日常编译只编主程序包**潜伏了两周；整合收尾必须 `cargo check --workspace`
+     （所有 crate 都要编到），不能只跑主程序测试。
+6. 服务安装的两个**安全模型约束**（批次 2 服务的身份/路径校验，便携分发必读）：
+   - **兄弟目录校验**：服务只信任与自己**同目录**的 `mtt-file-manager.exe`。
+     服务装进 `%ProgramFiles%\MTT File Manager\`（注意带空格）后，其它目录的
+     主程序一律 `Authorization failed`。本地已提供开发模式：主程序/服务都在
+     `target\release` 时，安装自动切换为原地注册（上游逃生口
+     `MTT_SEARCH_ALLOW_UNSAFE_SERVICE_INSTALL=1`），见
+     `Install-mtt-search-service.ps1 -AllowUnsafeDevInstall` 与
+     `search_service_install.rs`；
+   - **数据目录 ACL 加固**：`install` 会清空 `C:\ProgramData\MTT-File-Manager\`
+     并把该目录 ACL 强化为 SYSTEM+Administrators（普通进程连列目录都被拒绝），
+     索引只由 LocalSystem 服务经 IPC 访问；索引数据的自定义路径
+     （`MTT_SEARCH_DATA_DIR`）尚未实现，C 盘紧张时需注意。
+   - **进度通知的 generation 依赖**：初始索引 toast 原本只在"安装器写入的
+     `InstallGeneration`"存在时启用；便携机器没有该注册表值，进度 toast 会被
+     整体抑制。本地已改为便携机器固定启用（哨兵 `portable`），完成标记不再
+     抑制便携重装时的提示（`init_preferences.rs`）。
 

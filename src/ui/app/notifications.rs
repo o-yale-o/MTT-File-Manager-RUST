@@ -4,6 +4,37 @@ use eframe::egui;
 use rust_i18n::t;
 use std::time::Duration;
 
+/// Launches the elevated search-service install on a worker thread so the UI
+/// keeps repainting while the UAC prompt and the install run. Shared by the
+/// warning-toast button and the settings-page entry.
+pub(crate) fn start_search_service_install(app: &mut ImageViewerApp) {
+    if app.global_search.service_install_in_flight {
+        return;
+    }
+    let Some(service_exe) =
+        crate::infrastructure::windows::search_service_install::service_exe_path()
+    else {
+        app.notifications.error(t!("notifications.search_service_install_failed").to_string());
+        return;
+    };
+    // Never install a debug build: it would overwrite the release service in
+    // Program Files and later upgrades/reinstalls would fight over versions.
+    if crate::infrastructure::windows::search_service_install::is_debug_service_exe(&service_exe) {
+        app.notifications.error(
+            t!("notifications.search_service_debug_blocked").to_string(),
+        );
+        return;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.global_search.service_install_in_flight = true;
+    app.global_search.service_install_rx = Some(rx);
+    std::thread::spawn(move || {
+        let result = crate::infrastructure::windows::search_service_install::
+            install_search_service_blocking(&service_exe);
+        let _ = tx.send(result);
+    });
+}
+
 fn truncate_end(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
         return text.to_string();
@@ -441,8 +472,30 @@ pub fn render_notifications(app: &mut ImageViewerApp, ctx: &egui::Context) {
         }
     }
 
+    // Elevated search-service install: drain the worker result once per frame.
+    if let Some(receiver) = app.global_search.service_install_rx.as_ref()
+        && let Ok(result) = receiver.try_recv()
+    {
+        app.global_search.service_install_in_flight = false;
+        app.global_search.service_install_rx = None;
+        match result {
+            Ok(()) => app.notifications.success(
+                rust_i18n::t!("notifications.search_service_installed").to_string(),
+            ),
+            Err(error) => app.notifications.error(format!(
+                "{}: {}",
+                rust_i18n::t!("notifications.search_service_install_failed"),
+                error
+            )),
+        }
+        let _ = app.global_search.sender.send(
+            crate::workers::global_search_worker::GlobalSearchRequest::CheckStatus,
+        );
+    }
+
     if !app.notifications.is_empty() {
         let mut dismissed_notification_ids = Vec::new();
+        let mut install_requested = false;
 
         for notification in app.notifications.active() {
             needs_repaint |= notification.needs_expiration_repaint();
@@ -453,17 +506,25 @@ pub fn render_notifications(app: &mut ImageViewerApp, ctx: &egui::Context) {
             } else {
                 max_text_width
             };
+            let display_message = notification.display_message();
 
             let galley = ctx.fonts_mut(|f| {
                 f.layout(
-                    notification.message.clone(),
+                    display_message.clone(),
                     egui::FontId::proportional(13.5),
                     egui::Color32::WHITE,
                     notification_max_text_width,
                 )
             });
             let text_height = galley.size().y;
-            let toast_height = toast_min_height.max(text_height + inner_pad * 2.0);
+            let action_button_height = if notification.action.is_some() {
+                30.0
+            } else {
+                0.0
+            };
+            let toast_height = toast_min_height
+                .max(text_height + inner_pad * 2.0)
+                + action_button_height;
 
             let toast_y = screen.max.y - y_offset - toast_height;
             y_offset += toast_height + padding;
@@ -505,17 +566,73 @@ pub fn render_notifications(app: &mut ImageViewerApp, ctx: &egui::Context) {
                     let text_color =
                         egui::Color32::from_rgba_unmultiplied(230, 230, 230, (alpha * 255.0) as u8);
                     let text_galley = ui.painter().layout(
-                        notification.message.clone(),
+                        display_message.clone(),
                         egui::FontId::proportional(13.5),
                         text_color,
                         notification_max_text_width,
                     );
-                    let text_y = (toast_height - text_galley.size().y) / 2.0;
+                    let text_y = (toast_height
+                        - action_button_height
+                        - text_galley.size().y)
+                        / 2.0;
                     ui.painter().galley(
                         rect.min + egui::vec2(text_left, text_y),
                         text_galley,
                         egui::Color32::TRANSPARENT,
                     );
+
+                    // Remediation action (e.g. install the search service).
+                    if notification.action.is_some() {
+                        let label =
+                            rust_i18n::t!("notifications.install_search_service").to_string();
+                        let label_galley = ui.painter().layout(
+                            label.clone(),
+                            egui::FontId::proportional(12.5),
+                            text_color,
+                            notification_max_text_width,
+                        );
+                        let button_size = egui::vec2(
+                            (label_galley.size().x + 20.0).min(toast_width - text_left),
+                            24.0,
+                        );
+                        let button_rect = egui::Rect::from_min_size(
+                            egui::pos2(
+                                rect.min.x + text_left,
+                                rect.max.y - action_button_height
+                                    + (action_button_height - button_size.y) / 2.0,
+                            ),
+                            button_size,
+                        );
+                        let response = ui
+                            .allocate_rect(button_rect, egui::Sense::click())
+                            .on_hover_text(label.clone());
+                        let button_bg = if response.hovered() {
+                            egui::Color32::from_rgba_unmultiplied(
+                                accent.r(),
+                                accent.g(),
+                                accent.b(),
+                                (alpha * 70.0) as u8,
+                            )
+                        } else {
+                            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 0)
+                        };
+                        if button_bg.a() > 0 {
+                            ui.painter().rect_filled(button_rect, 6.0, button_bg);
+                        }
+                        ui.painter().galley(
+                            egui::pos2(
+                                button_rect.center().x - label_galley.size().x / 2.0,
+                                button_rect.center().y - label_galley.size().y / 2.0,
+                            ),
+                            label_galley,
+                            egui::Color32::TRANSPARENT,
+                        );
+                        if response.clicked() {
+                            // Mutable app access is deferred: the loop borrows
+                            // app.notifications immutably.
+                            install_requested = true;
+                        }
+                    }
 
                     if notification.dismissible {
                         let button_size = 18.0;
@@ -549,6 +666,10 @@ pub fn render_notifications(app: &mut ImageViewerApp, ctx: &egui::Context) {
 
         for id in dismissed_notification_ids {
             app.notifications.dismiss(id);
+        }
+
+        if install_requested {
+            start_search_service_install(app);
         }
     }
 

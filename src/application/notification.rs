@@ -3,6 +3,13 @@
 
 use std::time::{Duration, Instant};
 
+/// Optional clickable action attached to a toast.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToastAction {
+    /// Elevates (UAC) and installs the MTT search service, then starts it.
+    InstallSearchService,
+}
+
 /// Notification severity level
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum NotificationLevel {
@@ -55,7 +62,14 @@ pub struct AppNotification {
     pub created_at: Instant,
     pub duration: Option<Duration>,
     pub dismissible: bool,
+    /// Progress-style toasts cycle 1..3 trailing dots. Each message update
+    /// advances the cycle by one step, so the dots only move while the
+    /// underlying work actually makes progress.
     key: Option<&'static str>,
+    animated: bool,
+    animation_step: u32,
+    /// Clickable action rendered inside the toast.
+    pub action: Option<ToastAction>,
 }
 
 impl AppNotification {
@@ -69,7 +83,37 @@ impl AppNotification {
             duration: Some(Duration::from_secs(6)),
             dismissible: false,
             key: None,
+            animated: false,
+            animation_step: 0,
+            action: None,
         }
+    }
+
+    /// Attaches a clickable action to this toast.
+    fn with_action(mut self, action: ToastAction) -> Self {
+        self.action = Some(action);
+        self
+    }
+
+    /// Enables the progress-driven trailing-dot cycling for this toast.
+    fn animated(mut self) -> Self {
+        self.animated = true;
+        self
+    }
+
+    /// Full message shown to the user: animated toasts carry 1-3 dots and
+    /// advance one step per message update. A stalled job (no updates) keeps
+    /// its current dot count instead of spinning on wall-clock time.
+    pub fn display_message(&self) -> String {
+        if !self.animated {
+            return self.message.clone();
+        }
+        let dots = self.animation_step % 3 + 1;
+        format!(
+            "{}{}",
+            self.message.trim_end_matches('.'),
+            ".".repeat(dots as usize)
+        )
     }
 
     /// Creates an info notification
@@ -178,11 +222,21 @@ impl NotificationManager {
             .iter_mut()
             .find(|notification| notification.key == Some(key))
         {
+            // Progress-driven dot animation: each accepted update advances the
+            // step so the dots only move while real progress arrives.
+            replacement.animation_step = if replacement.animated {
+                notification.animation_step.wrapping_add(1)
+            } else {
+                notification.animation_step
+            };
             notification.message = replacement.message;
             notification.level = replacement.level;
             notification.created_at = Instant::now();
             notification.duration = replacement.duration;
             notification.dismissible = replacement.dismissible;
+            notification.animated = replacement.animated;
+            notification.animation_step = replacement.animation_step;
+            notification.action = replacement.action;
             return;
         }
 
@@ -195,9 +249,32 @@ impl NotificationManager {
         self.replace_keyed(key, AppNotification::warning(message).persistent(key));
     }
 
+    /// Persistent warning toast carrying a clickable remediation action.
+    pub fn persistent_warning_with_action(
+        &mut self,
+        key: &'static str,
+        message: impl Into<String>,
+        action: ToastAction,
+    ) {
+        self.replace_keyed(
+            key,
+            AppNotification::warning(message)
+                .persistent(key)
+                .with_action(action),
+        );
+    }
+
     /// Shows a non-dismissible information toast until it is replaced or dismissed internally.
     pub fn persistent_info(&mut self, key: &'static str, message: impl Into<String>) {
         let mut notification = AppNotification::info(message);
+        notification.duration = None;
+        notification.dismissible = false;
+        self.replace_keyed(key, notification);
+    }
+
+    /// Persistent info toast with animated trailing dots (progress style).
+    pub fn animated_info(&mut self, key: &'static str, message: impl Into<String>) {
+        let mut notification = AppNotification::info(message).animated();
         notification.duration = None;
         notification.dismissible = false;
         self.replace_keyed(key, notification);
@@ -269,5 +346,29 @@ mod tests {
         notifications.notifications[0].created_at = Instant::now() - Duration::from_secs(7);
         notifications.cleanup();
         assert!(notifications.is_empty());
+    }
+
+    #[test]
+    fn animated_toast_advances_only_on_updates_and_static_toasts_do_not_move() {
+        let mut notifications = NotificationManager::new();
+        notifications.animated_info("initial_indexing", "正在生成索引");
+        assert_eq!(notifications.active()[0].display_message(), "正在生成索引.");
+
+        // Each progress update advances the dots by exactly one step,
+        // cycling 1 -> 2 -> 3 -> 1 regardless of how much time passed.
+        let mut expected = ["正在生成索引..", "正在生成索引...", "正在生成索引."];
+        for expected_message in expected {
+            notifications.animated_info("initial_indexing", "正在生成索引");
+            assert_eq!(notifications.active()[0].display_message(), expected_message);
+        }
+
+        // A stalled animation (no updates) keeps its current dots: displaying
+        // twice without an update must not move the cycle.
+        let frozen = notifications.active()[0].display_message();
+        assert_eq!(notifications.active()[0].display_message(), frozen);
+
+        // Static messages are returned verbatim.
+        notifications.persistent_info("other", "保持原样...");
+        assert_eq!(notifications.active()[1].display_message(), "保持原样...");
     }
 }

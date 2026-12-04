@@ -262,6 +262,67 @@ The main file manager does not need to run as administrator for normal file brow
 - **Client verification** — Search, folder-size, and change-check requests reject clients identified as using an unexpected executable or installation directory. When identity inspection is unavailable, existing caller-permission checks remain in effect; this is not a guarantee that only MTT can access these requests. Previously strict endpoints continue to reject unverifiable clients.
 - **Bounded connections** — Connection limits, timeouts, and bounded rejection handling prevent clients that stop reading responses from blocking new connections or indefinitely occupying connection slots.
 
+### Main app ↔ search-service architecture
+
+The file manager (`mtt-file-manager.exe`) never needs elevation itself: all
+privileged work — NTFS/ReFS indexing, USN journal tracking, drive health
+queries — lives in the dedicated Windows service (`mtt-search-service.exe`,
+LocalSystem). The two communicate over a secured named pipe, and the service
+persists its index under `C:\ProgramData\MTT-File-Manager\` (per-volume
+snapshots plus a SQLite database), so a service restart resumes from disk
+instead of rescanning.
+
+```mermaid
+flowchart TD
+    subgraph APP["mtt-file-manager.exe (user session, no elevation)"]
+        UI["File manager UI<br/>tabs · navigation · previews"]
+        GS["Global Search overlay<br/>query · paging · filters"]
+        FS["Folder sizes / details panel"]
+        DA["Disk Usage Analyzer"]
+        DH["Drive health (SMART)"]
+        ST["Staleness check · USN monitoring<br/>warm index · status polling"]
+        NOTI["Notification toasts<br/>indexing progress · service warnings"]
+        INST["Install / Update entry<br/>settings button · warning-toast button<br/>(UAC → copy to Program Files)"]
+    end
+
+    subgraph SVC["mtt-search-service.exe (Windows Service, LocalSystem, auto-start)"]
+        IPC["IPC server (named pipe)<br/>client identity checks · ACLs"]
+        IDX["Volume indexers<br/>MFT scan · USN journal catch-up<br/>hardlink name tracking"]
+        SZ["Folder size & access-scope scan<br/>security-ID cache"]
+        AN["Disk analysis snapshots"]
+        HEALTH["Drive health queries"]
+        DB["Index persistence<br/>index_&lt;drive&gt;.bin snapshots<br/>search_index.db (SQLite)<br/>HMAC-protected, ACL-hardened"]
+        LCM["Volume lifecycle & device notifications<br/>thread management · startup catch-up"]
+    end
+
+    INSTALL["C:\\Program Files\\MTT File Manager\\<br/>service executable (registered with SCM)"]
+    DATA["C:\\ProgramData\\MTT-File-Manager\\<br/>index data"]
+
+    GS -->|"search / page"| IPC
+    FS -->|"folder size"| IPC
+    DA -->|"analysis snapshot"| IPC
+    DH -->|"SMART query"| IPC
+    ST -->|"status · change check"| IPC
+    UI -.->|"features above degrade<br/>gracefully when offline"| GS
+
+    IPC --> IDX
+    IPC --> SZ
+    IPC --> AN
+    IPC --> HEALTH
+    IDX --> DB
+    SZ --> DB
+    LCM --> IDX
+    DB --- DATA
+    SVC --- INSTALL
+    INST -->|"elevated: stop → copy →<br/>install → start"| INSTALL
+    INST -.->|"index rebuilt<br/>per volume, resumable"| DATA
+    NOTI -.->|"shows live progress<br/>(per-volume % · animated dots)"| GS
+```
+
+Client features (search, folder sizes, analyzer, drive health) all degrade
+gracefully when the service is not running: the UI shows a warning with a
+one-click elevated install, and file management itself is never affected.
+
 ## Technologies
 
 | Category | Technology | Version | Purpose |
