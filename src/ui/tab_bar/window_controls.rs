@@ -16,6 +16,7 @@ pub(super) fn render_window_controls(
     btn_height: f32,
     top_padding: f32,
     tab_titles: &[String],
+    tab_paths: &[String],
     active_tab: usize,
     action: &mut TabBarAction,
 ) {
@@ -285,6 +286,18 @@ pub(super) fn render_window_controls(
                                 egui::pos2(content_left, ui.cursor().top()),
                                 egui::vec2(ui.available_width(), ROW_HEIGHT),
                             );
+                            // MadEdit-style truncation: the title is cut with
+                            // an ellipsis so its tail never reaches the ✕
+                            // zone; the panel is fixed-width (no horizontal
+                            // scrolling), so truncation is exact.
+                            let text_width = row_rect.width() - X_ZONE - 6.0;
+                            let font_id = egui::FontId::proportional(13.0);
+                            let shown = crate::ui::preview_panel::utils::truncate_text_to_fit(
+                                title,
+                                text_width,
+                                &font_id,
+                                ui,
+                            );
                             let row_hovered = ui.rect_contains_pointer(row_rect);
                             let painter = ui.painter_at(row_rect);
                             if is_active {
@@ -311,16 +324,23 @@ pub(super) fn render_window_controls(
                             };
                             let x_color = if x_hovered { RED } else { base_color };
                             let text =
-                                egui::RichText::new(title.as_str()).size(13.0).color(base_color);
+                                egui::RichText::new(shown.as_str()).size(13.0).color(base_color);
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 0.0;
-                                let label = ui.add_sized(
-                                    [row_rect.width() - X_ZONE, ROW_HEIGHT],
-                                    // Empty main text: see the grey row above.
-                                    egui::Button::selectable(is_active, "")
-                                        .frame(false)
-                                        .left_text(text),
-                                );
+                                // Hover shows the tab's full folder path —
+                                // the truncated title alone may hide where
+                                // the tab points.
+                                let label = ui
+                                    .add_sized(
+                                        [row_rect.width() - X_ZONE, ROW_HEIGHT],
+                                        // Empty main text: see the grey row above.
+                                        egui::Button::selectable(is_active, "")
+                                            .frame(false)
+                                            .left_text(text),
+                                    )
+                                    .on_hover_text(
+                                        tab_paths.get(index).map(String::as_str).unwrap_or(""),
+                                    );
                                 if label.clicked() {
                                     picked = Some(index);
                                 }

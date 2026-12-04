@@ -265,6 +265,11 @@ pub fn render_tab_bar(
                 )
             })
             .collect();
+        let tab_paths: Vec<String> = tab_manager
+            .tabs
+            .iter()
+            .map(|tab| tab.path.clone())
+            .collect();
         ui.horizontal(|ui| {
             window_controls::render_window_controls(
                 ui,
@@ -272,6 +277,7 @@ pub fn render_tab_bar(
                 tab_height,
                 tab_top_padding,
                 &tab_titles,
+                &tab_paths,
                 tab_manager.active_tab,
                 &mut action,
             )

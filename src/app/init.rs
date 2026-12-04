@@ -557,6 +557,7 @@ impl ImageViewerApp {
             pending_favorite_open: None,
             favorites_drag: None,
             recent_folders,
+            recent_removed_current: None,
             show_preview_panel: initial_show_preview_panel,
             show_recycle_bin,  // Loaded from SQLite
             show_quick_access, // Loaded from SQLite

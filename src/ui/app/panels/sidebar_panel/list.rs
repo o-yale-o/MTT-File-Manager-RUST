@@ -881,6 +881,13 @@ fn add_menu_items(ui: &mut egui::Ui, target: Option<i64>, action: &mut Option<Li
 /// One flat row. Returns the row response and, when `removable`, the hover ×.
 /// Draggable rows (favorite groups and their folders) also sense drags so they
 /// can be reordered; egui keeps plain clicks working through the drag threshold.
+///
+/// MadEdit-style pinned right column: the × and the count badge are always
+/// painted against the *visible* viewport's right edge (`ui.clip_rect()` in
+/// content coordinates), no matter how far the row's natural width scrolls
+/// horizontally. The label is truncated with an ellipsis so its tail always
+/// stops just left of the × slot, while the row itself stays at natural width
+/// so horizontal scrolling still reaches the full name (head scrolls out).
 fn row(
     ui: &mut egui::Ui,
     id_salt: egui::Id,
@@ -897,7 +904,7 @@ fn row(
     // Lay the full label out once: the row width AND the painted text use it.
     let label_galley =
         ui.painter()
-            .layout_no_wrap(label.to_owned(), font, ui.visuals().text_color());
+            .layout_no_wrap(label.to_owned(), font.clone(), ui.visuals().text_color());
     let count_galley = (count > 0).then(|| {
         ui.painter()
             .layout_no_wrap(count.to_string(), egui::FontId::proportional(10.5), weak)
@@ -937,6 +944,16 @@ fn row(
                 crate::ui::theme::selection_hover_color(ui.ctx()),
             );
         }
+        // The visible viewport's right edge, in content coordinates: it moves
+        // with horizontal scrolling, which is exactly what keeps the pinned
+        // column visually fixed while the row content scrolls underneath.
+        // Both bounds are reduced by the SAME SCROLLBAR_GAP — subtracting the
+        // gap on the row side too would double-subtract for short rows and
+        // make the pinned column drift 14 px between rows.
+        // (MadEdit favorites.rs: pin_right = rect.right().min(clip_rect().right()).)
+        let pin_right = rect
+            .right()
+            .min(ui.clip_rect().right() - SCROLLBAR_GAP);
         let mut cursor_x = rect.left() + indent + 4.0;
         if let Some(expanded) = expandable {
             // Explorer-style chevron: a sharp vector V (not a font glyph),
@@ -967,18 +984,28 @@ fn row(
             paint_category_folder(ui, egui::pos2(cursor_x, rect.center().y));
             cursor_x += FOLDER_ICON_WIDTH;
         }
-        // Painted at its natural width: the row is wide enough by construction,
-        // so no ellipsis is needed (horizontal scrolling reaches the tail).
+        // Truncate the label so its tail (with the ellipsis) always stops
+        // 2 px left of the pinned column, whether or not the row scrolled.
+        // (MadEdit favorites.rs: TextWrapping::truncate_at_width(right - x).)
+        let max_text_width = (pin_right - 2.0 - count_space - close_space - cursor_x).max(0.0);
+        let shown_galley = if label_galley.size().x > max_text_width {
+            let mut job = egui::text::LayoutJob::default();
+            job.append(label, 0.0, egui::TextFormat::simple(font, ui.visuals().text_color()));
+            job.wrap = egui::text::TextWrapping::truncate_at_width(max_text_width);
+            ui.painter().layout_job(job)
+        } else {
+            label_galley.clone()
+        };
         ui.painter().galley(
-            egui::pos2(cursor_x, rect.center().y - label_galley.size().y / 2.0),
-            label_galley,
+            egui::pos2(cursor_x, rect.center().y - shown_galley.size().y / 2.0),
+            shown_galley,
             ui.visuals().text_color(),
         );
         if let Some(galley) = count_galley {
             let galley_width = galley.size().x;
             ui.painter().galley(
                 egui::pos2(
-                    rect.right() - 6.0 - galley_width,
+                    pin_right - 6.0 - galley_width,
                     rect.center().y - galley.size().y / 2.0,
                 ),
                 galley,
@@ -986,8 +1013,10 @@ fn row(
             );
         }
         if removable && row_hovered {
+            // Same 6 px right margin as the count badge, so the × glyph and
+            // the counts line up in one vertical rhythm (right-aligned).
             let close_rect = egui::Rect::from_min_size(
-                egui::pos2(rect.right() - 4.0 - CLOSE_WIDTH, rect.top()),
+                egui::pos2(pin_right - 6.0 - CLOSE_WIDTH, rect.top()),
                 egui::vec2(CLOSE_WIDTH, ROW_HEIGHT),
             );
             let hovered_close =
@@ -998,8 +1027,8 @@ fn row(
                 weak
             };
             ui.painter().text(
-                close_rect.center(),
-                egui::Align2::CENTER_CENTER,
+                egui::pos2(pin_right - 6.0, rect.center().y),
+                egui::Align2::RIGHT_CENTER,
                 "×",
                 egui::FontId::proportional(13.0),
                 tint,

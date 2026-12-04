@@ -386,6 +386,17 @@ impl ImageViewerApp {
         if path.is_empty() || crate::domain::special_paths::is_virtual_path(&path) {
             return;
         }
+        // The user explicitly removed the current folder from the recent list:
+        // keep suppressing it while they stay here, otherwise the × on the
+        // first row could never delete the folder that is currently open
+        // (removed and instantly re-added on the next poll).
+        if self.recent_removed_current.as_deref() == Some(path.as_str()) {
+            return;
+        }
+        // Navigated somewhere else — the suppression no longer applies.
+        if self.recent_removed_current.is_some() {
+            self.recent_removed_current = None;
+        }
         if self
             .recent_folders
             .first()
@@ -406,6 +417,12 @@ impl ImageViewerApp {
             .retain(|existing| !existing.eq_ignore_ascii_case(path));
         if self.recent_folders.len() != before {
             self.save_preferences();
+        }
+        // Removing the currently open folder must stick: park it in the
+        // suppression slot so record_recent_folder does not re-insert it
+        // while the user remains in this folder.
+        if path.eq_ignore_ascii_case(self.navigation_state.current_path.as_str()) {
+            self.recent_removed_current = Some(path.to_owned());
         }
     }
 

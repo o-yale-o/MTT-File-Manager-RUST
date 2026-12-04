@@ -851,6 +851,11 @@ pub struct ImageViewerApp {
     /// Kept separate from the per-tab navigation history so removing an entry
     /// never breaks back/forward.
     pub recent_folders: Vec<String>,
+    /// The current folder the user explicitly removed from the recent list.
+    /// `record_recent_folder` keeps suppressing it until the user navigates
+    /// somewhere else — otherwise the × on the first row could never delete
+    /// the folder that is currently open (removed and instantly re-added).
+    pub recent_removed_current: Option<String>,
     /// Checked once in the tab context menu: reveal the sidebar tree to the
     /// current folder on every navigation, like Explorer's auto-expand.
     pub auto_expand_folder_tree: bool,

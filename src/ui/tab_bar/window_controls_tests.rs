@@ -51,8 +51,9 @@ fn hover(pos: egui::Pos2, t: f64) -> RawInput {
 }
 
 fn render(ctx: &Context, titles: &[String], active: usize, input: RawInput, action: &mut TabBarAction) {
+    let paths: Vec<String> = titles.iter().map(|title| format!("C:\\{title}")).collect();
     let _ = ctx.run_ui(input, |ui| {
-        render_window_controls(ui, 46.0, 36.0, 10.0, titles, active, action);
+        render_window_controls(ui, 46.0, 36.0, 10.0, titles, &paths, active, action);
     });
 }
 
