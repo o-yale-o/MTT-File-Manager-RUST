@@ -295,8 +295,8 @@ flowchart TD
         LCM["Volume lifecycle & device notifications<br/>thread management · startup catch-up"]
     end
 
-    INSTALL["C:\\Program Files\\MTT File Manager\\<br/>service executable (registered with SCM)"]
-    DATA["C:\\ProgramData\\MTT-File-Manager\\<br/>index data"]
+    INSTALL["<app folder>\\mtt-search-service.exe<br/>registered in place with SCM (portable)"]
+    DATA["<app folder>\\data<br/>index data (ACL-hardened)"]
 
     GS -->|"search / page"| IPC
     FS -->|"folder size"| IPC
@@ -322,6 +322,62 @@ flowchart TD
 Client features (search, folder sizes, analyzer, drive health) all degrade
 gracefully when the service is not running: the UI shows a warning with a
 one-click elevated install, and file management itself is never affected.
+
+### Portable deployment layout (no installer needed)
+
+Copy one folder to any directory on any machine — everything lives together:
+
+```
+任意文件夹\                              ← 拷到目标电脑的任意位置（盘符/目录名随意）
+  ├─ mtt-file-manager.exe               主程序（运行所需：libmpv-2.dll、pdfium.dll 同目录）
+  ├─ libmpv-2.dll
+  ├─ pdfium.dll
+  ├─ mtt-search-service.exe             搜索服务（安装后就地注册：SCM 指向本目录这份）
+  ├─ data\                              索引数据（安装时自动创建并 ACL 加固）
+  │    ├─ index_<盘符>.bin              各卷索引快照（逐卷落盘、支持中断续接）
+  │    ├─ security_ids_<盘符>.bin       access_scope 安全 ID 缓存
+  │    ├─ search_index.db               SQLite 元数据
+  │    └─ hmac_key.bin                  索引完整性密钥
+  ├─ Install-mtt-search-service.ps1     安装/升级/覆盖（右键运行，弹一次 UAC）
+  └─ Uninstall-mtt-search-service.ps1   卸载（-PurgeData 连索引数据一起删）
+```
+
+Deployment notes（部署注意事项备忘）:
+
+- **Install** — run `Install-mtt-search-service.ps1` (right-click → Run with
+  PowerShell, one UAC) or click the in-app install button. The service is
+  registered **in place**: the SCM entry points at THIS folder's
+  `mtt-search-service.exe`. Windows services always store absolute paths, so
+  the anchor is the app's own directory at runtime — moving the folder breaks
+  the service until you reinstall once.
+- **Data directory** — the portable layout keeps the index in the `data\`
+  subfolder next to the executables; the service creates it and hardens its
+  ACL to SYSTEM+Administrators. Practical effect: the `data\` folder is
+  **visible but sealed** — you can see it in the parent folder and delete the
+  whole folder (the parent is yours; stop the service first — a running
+  service locks its files), but you cannot open it or delete individual
+  files inside without elevation. The app itself never reads it: all access
+  goes through the service IPC. Legacy installer layouts keep
+  `C:\ProgramData\MTT-File-Manager\`.
+- **Reinstall / upgrade** — installing again clears `data\` and rebuilds the
+  index per volume (each volume persists as it finishes; interrupted rebuilds
+  resume). Upgrading = stop service (script does it) → overwrite the exe →
+  start.
+- **Sibling identity check** — the service only trusts a
+  `mtt-file-manager.exe` **in the same folder**. Running the app from
+  anywhere else fails authorization by design; keep the two executables
+  together.
+- **Security tradeoff** — the portable folder is user-writable, so the
+  portable install sets the upstream escape hatch
+  `MTT_SEARCH_ALLOW_UNSAFE_SERVICE_INSTALL=1` (service exe + data dir are
+  user-writable and the service runs as LocalSystem). Machines that need the
+  hardened layout should use the setup installer instead.
+- **Dev machines** — with both exes in `target\release`, the same flow works
+  out of the box. The running service locks `mtt-search-service.exe`, so stop
+  the service (`sc stop MTTFileManagerSearch`) before rebuilding the service
+  crate.
+- **Uninstall** — `Uninstall-mtt-search-service.ps1` (add `-PurgeData` to also
+  delete `data\` and clear `MTT_SEARCH_DATA_DIR`).
 
 ## Technologies
 

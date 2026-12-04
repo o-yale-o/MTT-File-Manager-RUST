@@ -737,7 +737,7 @@ settings:
   search_service_status_offline: "Not running"
   search_service_status_installing: "Installing / updating..."
   search_service_install_update: "Install / Update search service"
-  search_service_note: "Installs or overwrites the service with elevation (keep the release mtt-search-service.exe next to the main executable); the service itself is installed to C:\\Program Files\\MTT File Manager\\ and runs from there, while index data lives in C:\\ProgramData\\MTT-File-Manager\\. Installing clears the old index; rebuilding proceeds per volume, persists each volume as it finishes, and resumes safely after interruptions — file management is unaffected meanwhile."
+  search_service_note: "Installs or overwrites the service with elevation (keep the release mtt-search-service.exe next to the main executable); the service is registered in place — next to the app, wherever you copied it — and index data lives in the data\\ subfolder of that directory. Installing clears the old index; rebuilding proceeds per volume, persists each volume as it finishes, and resumes safely after interruptions — file management is unaffected meanwhile."
   graphics: "Graphics"
   graphics_description: "Configure the graphics rendering backend."
   backend_title: "Graphics Backend"

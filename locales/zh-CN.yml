@@ -737,7 +737,7 @@ settings:
   search_service_status_offline: "未运行"
   search_service_status_installing: "正在安装/更新..."
   search_service_install_update: "安装 / 更新搜索服务"
-  search_service_note: "以管理员身份安装或覆盖更新服务（需将 release 版 mtt-search-service.exe 与主程序放在同一目录）；服务程序固定安装到 C:\\Program Files\\MTT File Manager\\ 并由系统在该目录运行，索引数据保存在 C:\\ProgramData\\MTT-File-Manager\\。安装会清空旧索引；重建按盘分卷进行、逐卷落盘、支持中断续接，期间文件管理功能不受影响。"
+  search_service_note: "以管理员身份安装或覆盖更新服务（需将 release 版 mtt-search-service.exe 与主程序放在同一目录）；服务就地注册到主程序所在目录（拷到任意电脑任意目录都可用），索引数据保存在本目录的 data\\ 子文件夹。安装会清空旧索引；重建按盘分卷进行、逐卷落盘、支持中断续接，期间文件管理功能不受影响。"
   graphics: "图形"
   graphics_description: "配置图形渲染后端。"
   backend_title: "图形后端"

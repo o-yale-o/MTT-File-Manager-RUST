@@ -22,9 +22,6 @@ use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
 const SERVICE_EXE_NAME: &str = "mtt-search-service.exe";
 const SERVICE_NAME: &str = "MTTFileManagerSearch";
-/// Must match the service's own trusted directory check
-/// (`validate_windows_path_security` expects `%ProgramFiles%\MTT File Manager`).
-const INSTALL_DIR: &str = "MTT File Manager";
 
 /// The service executable shipped next to the file manager executable.
 pub fn service_exe_path() -> Option<PathBuf> {
@@ -42,74 +39,50 @@ pub fn is_debug_service_exe(path: &Path) -> bool {
     lowered.contains("\\target\\debug\\")
 }
 
-/// The exe lives in a cargo release build directory (`target\release`).
-/// Installing such a service switches to in-place dev registration.
-pub fn is_release_build_exe(path: &Path) -> bool {
-    let lowered = path.to_string_lossy().replace('/', "\\").to_lowercase();
-    lowered.contains("\\target\\release\\")
-}
-
-/// Elevates via UAC, copies the service exe into Program Files, registers and
-/// starts the service. Runs the elevated payload through PowerShell so the
-/// copy + install + start happen inside the one administrator approval.
+/// Elevates via UAC and registers the service **in place**: the portable
+/// layout is "app exe + service exe (+ dlls) in one folder, copied to any
+/// directory on any machine", and the SCM entry points at exactly that
+/// folder's service executable. Windows services always store absolute
+/// paths, so "portable" is achieved by anchoring the path at the app's own
+/// directory, resolved at runtime — not by a relative path. Sibling
+/// placement also satisfies the service's client identity check.
 ///
 /// The payload keeps every value in single-quoted PowerShell literals and is
 /// later wrapped in escaped double quotes for the Windows command line; the
 /// transcript log under %TEMP% records what the elevated run actually did.
-fn elevated_command(service_exe: &Path, dev_install: bool) -> String {
+fn elevated_command(service_exe: &Path) -> String {
     // Single-quoted PowerShell literals; double any embedded quote.
     let source = quote_ps(&service_exe.display().to_string());
     // PS single-quoted strings do not expand %TEMP%; join via $env:TEMP.
     let log = "$log=Join-Path $env:TEMP 'mtt_search_service_install.log';".to_string();
-    // Dev mode registers the build-directory executable in place: no copy,
-    // and the upstream escape hatch allows the "insecure" target\ path. The
-    // app running next to it then passes the sibling-directory identity check.
-    // Official mode prepares the Program Files directory first, but the copy
-    // itself must happen only AFTER the running service stopped (locked exe).
-    let (prepare, stage, dst) = if dev_install {
-        (
-            "$env:MTT_SEARCH_ALLOW_UNSAFE_SERVICE_INSTALL='1'; \
-             $dst={source}; \
-             'dev install: registering in place' | Add-Content $log;"
-                .replace("{source}", &source),
-            "'dev install: nothing to copy, staging in place' | Add-Content $log;".to_string(),
-            "$dst",
-        )
-    } else {
-        (
-            format!(
-                "$d=Join-Path $env:ProgramFiles '{}'; \
-                 New-Item -ItemType Directory -Force $d|Out-Null; \
-                 $dst=Join-Path $d '{}';",
-                INSTALL_DIR, SERVICE_EXE_NAME
-            ),
-            format!(
-                "Copy-Item {source} $dst -Force; \
-                 'service executable copied' | Add-Content $log;",
-                source = source
-            ),
-            "$dst",
-        )
-    };
     // A running service keeps its executable locked: stop it first and wait
-    // until the SCM reports Stopped (up to 30s), otherwise Copy-Item fails.
-    // `install` over an existing registration prints a benign SCM error and
-    // exits 0, so the subsequent start still brings the service up.
+    // until the SCM reports Stopped (up to 30s), otherwise the in-place
+    // overwrite of a rebuilt executable would fail.
+    //
+    // MTT_SEARCH_ALLOW_UNSAFE_SERVICE_INSTALL=1 is the upstream escape hatch
+    // for registering outside Program Files — required because the portable
+    // folder is user-chosen. The tradeoff (a user-writable directory whose
+    // service exe runs as LocalSystem) is inherent to the portable model and
+    // accepted deliberately; machines that want the hardened layout should
+    // use the setup installer instead.
     format!(
         "$ErrorActionPreference='Stop'; \
          {log} \
          try {{ \
              'elevated install started' | Out-File $log; \
-             {prepare} \
+             $env:MTT_SEARCH_ALLOW_UNSAFE_SERVICE_INSTALL='1'; \
+             $dst={source}; \
+             'portable install: registering in place' | Add-Content $log; \
              $s=Get-Service '{SERVICE_NAME}' -ErrorAction SilentlyContinue; \
              if($s -and $s.Status -ne 'Stopped'){{ \
                  'stopping running service' | Add-Content $log; \
                  Stop-Service $s -Force; \
                  $s.WaitForStatus('Stopped','00:00:30'); \
              }}; \
-             {stage} \
+             'service executable staged' | Add-Content $log; \
              $ErrorActionPreference='Continue'; \
-             & {dst} install 2>&1 | Add-Content $log; \
+             $null=sc.exe delete {SERVICE_NAME} 2>&1; \
+             & $dst install 2>&1 | Add-Content $log; \
              $null=sc.exe start {SERVICE_NAME} 2>&1; \
              $q=(sc.exe query {SERVICE_NAME} 2>&1 | Out-String); \
              $q | Add-Content $log; \
@@ -125,9 +98,6 @@ fn elevated_command(service_exe: &Path, dev_install: bool) -> String {
          }}; \
          exit 0",
         log = log,
-        prepare = prepare,
-        stage = stage,
-        dst = dst,
     )
 }
 
@@ -136,13 +106,11 @@ pub fn install_search_service_blocking(service_exe: &Path) -> Result<(), String>
     if !service_exe.is_file() {
         return Err(format!("service executable not found: {}", service_exe.display()));
     }
-    // Dev convenience: when the app itself runs from a build directory, the
-    // installed service must be its sibling for the identity check to pass —
-    // register the build-directory executable in place instead of copying it
-    // to Program Files (which would leave app and service in different
-    // directories and permanently fail authorization).
-    let dev_install = is_release_build_exe(service_exe);
-    let script = elevated_command(service_exe, dev_install);
+    // Portable model: the service is always registered IN PLACE, next to the
+    // app that launched the install. Copying it to Program Files instead
+    // would leave app and service in different directories and permanently
+    // fail the sibling-directory authorization check.
+    let script = elevated_command(service_exe);
     // Windows argv parsing strips bare double quotes and ignores single
     // quotes entirely, so the payload must be wrapped in double quotes with
     // every inner `"` escaped as `\"` — otherwise the elevated PowerShell
@@ -205,55 +173,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn elevated_command_copies_installs_and_starts() {
-        let command = elevated_command(Path::new(r"D:\Tools\mtt-search-service.exe"), false);
+    fn elevated_command_registers_in_place_anywhere() {
+        let command = elevated_command(Path::new(r"D:\MyTools\mtt-search-service.exe"));
         if std::env::var("MTT_DUMP_ELEVATED_COMMAND").is_ok() {
             eprintln!("ELEVATED_COMMAND_DUMP: {}", command);
         }
-        assert!(command.contains(r"Join-Path $env:ProgramFiles 'MTT File Manager'"));
-        assert!(command.contains("Copy-Item 'D:\\Tools\\mtt-search-service.exe'"));
+        // Portable layout: register the sibling exe at its own path, no
+        // Program Files copy involved.
+        assert!(command.contains("$dst='D:\\MyTools\\mtt-search-service.exe'"));
+        assert!(!command.contains("Copy-Item"));
+        assert!(!command.contains("ProgramFiles\\MTT"));
+        assert!(command.contains("MTT_SEARCH_ALLOW_UNSAFE_SERVICE_INSTALL='1'"));
         assert!(command.contains("& $dst install"));
         assert!(command.contains("sc.exe start MTTFileManagerSearch"));
         // The success report must be truthful: a service that never reached
         // RUNNING must exit non-zero instead of faking success.
         assert!(command.contains("if($q -notmatch 'RUNNING')"));
         assert!(command.contains("exit 1"));
-        assert!(!command.contains("ALLOW_UNSAFE_SERVICE_INSTALL"));
     }
 
     #[test]
-    fn dev_command_registers_in_place_without_program_files_copy() {
-        let command = elevated_command(
-            Path::new(r"D:\OpenSource\MTT-File-Manager-RUST\target\release\mtt-search-service.exe"),
-            true,
-        );
-        assert!(command.contains("MTT_SEARCH_ALLOW_UNSAFE_SERVICE_INSTALL='1'"));
-        assert!(
-            !command.contains("ProgramFiles"),
-            "dev install must not touch Program Files"
-        );
-        assert!(!command.contains("Copy-Item"));
-        assert!(command.contains("& $dst install"));
-        assert!(command.contains("if($q -notmatch 'RUNNING')"));
-    }
-
-    #[test]
-    fn elevated_command_stops_a_running_service_before_overwriting_it() {
-        let command = elevated_command(Path::new(r"D:\Tools\mtt-search-service.exe"), false);
-        // The service exe is locked while running; the copy must only happen
-        // after the SCM confirms the service stopped.
+    fn elevated_command_stops_a_running_service_before_in_place_overwrite() {
+        let command = elevated_command(Path::new(r"D:\MyTools\mtt-search-service.exe"));
+        // The service exe is locked while running; the in-place overwrite
+        // must only happen after the SCM confirms the service stopped.
         assert!(command.contains("Get-Service 'MTTFileManagerSearch'"));
         assert!(command.contains("Stop-Service"));
         assert!(command.contains("WaitForStatus('Stopped','00:00:30')"));
         assert!(
-            command.find("WaitForStatus").unwrap() < command.find("Copy-Item").unwrap(),
-            "service must be stopped before the copy"
+            command.find("WaitForStatus").unwrap() < command.find("& $dst install").unwrap(),
+            "service must be stopped before the in-place overwrite"
         );
     }
 
     #[test]
     fn elevated_command_is_argv_safe_and_logs_to_temp() {
-        let command = elevated_command(Path::new(r"D:\My Tools\mtt-search-service.exe"), false);
+        let command = elevated_command(Path::new(r"D:\My Tools\mtt-search-service.exe"));
         // No double quotes: the payload is wrapped in escaped double quotes
         // for the Windows command line, so inner quotes would be eaten by
         // argv parsing and silently mangle the script.
@@ -265,11 +220,11 @@ mod tests {
         // PS 5.1 turns native stderr lines (2>&1) into terminating errors
         // while EAP=Stop; native install/start calls must run under 'Continue'
         // and 'Stop' must be restored only after they finished.
-        let copy_pos = command.find("service executable copied").unwrap();
+        let staged_pos = command.find("service executable staged").unwrap();
         let continue_pos = command.find("$ErrorActionPreference='Continue'").unwrap();
         let stop_pos = command.rfind("$ErrorActionPreference='Stop'; ").unwrap();
         let finished_pos = command.find("'install finished'").unwrap();
-        assert!(copy_pos < continue_pos && continue_pos < stop_pos && stop_pos < finished_pos);
+        assert!(staged_pos < continue_pos && continue_pos < stop_pos && stop_pos < finished_pos);
     }
 
     #[test]
@@ -288,12 +243,6 @@ mod tests {
             r"D:\Tools\MTT\mtt-search-service.exe"
         )));
         assert!(!is_debug_service_exe(Path::new(
-            r"C:\Program Files\MTT File Manager\mtt-search-service.exe"
-        )));
-        assert!(is_release_build_exe(Path::new(
-            r"D:\OpenSource\MTT-File-Manager-RUST\target\release\mtt-search-service.exe"
-        )));
-        assert!(!is_release_build_exe(Path::new(
             r"C:\Program Files\MTT File Manager\mtt-search-service.exe"
         )));
     }

@@ -170,19 +170,27 @@ pub struct IndexDb {
 
 /// Get the database file path.
 ///
-/// SEC: Hardcode `C:\ProgramData` instead of reading `%PROGRAMDATA%` env var.
-/// A LocalSystem service always uses this path, and an attacker could redirect
-/// the env var to an attacker-controlled directory to inject a malicious database.
-/// Console mode also uses this path (requires admin for USN journal access).
+/// SEC: Layout rule mirrors the two supported install shapes:
+/// * installer layout — service exe under Program Files: data stays in the
+///   hardcoded `C:\ProgramData\MTT-File-Manager` (upstream behavior; the root
+///   is hardcoded instead of reading `%PROGRAMDATA%` so an attacker cannot
+///   redirect the database via the env var);
+/// * portable layout — service exe anywhere else (in-place registered next to
+///   the file manager): data lives in `<service dir>\data`, anchored at the
+///   service's own `current_exe()` so no env var or registry handoff is
+///   needed. The portable folder is user-writable — that tradeoff is inherent
+///   to the portable install shape and was accepted when the service was
+///   registered in place (its exe is equally user-writable).
 ///
 /// SEC (TOCTOU): The directory is created (or opened if it already exists) and
 /// then validated to NOT be a reparse point BEFORE the DACL is applied to its
 /// kernel handle. This blocks a junction-planting attack where a non-admin
-/// user pre-creates `C:\ProgramData\MTT-File-Manager` as a junction pointing
+/// user pre-creates the data directory as a junction pointing
 /// to e.g. `C:\Windows\System32`, which would otherwise cause `harden_directory_acl`
 /// to overwrite the ACL of the junction *target*.
 pub fn get_db_path() -> Result<PathBuf, String> {
-    let dir = Path::new(r"C:\ProgramData").join("MTT-File-Manager");
+    let dir = portable_data_dir()
+        .unwrap_or_else(|| Path::new(r"C:\ProgramData").join("MTT-File-Manager"));
 
     // Try to create the directory. If it already exists, that's OK — but the
     // reparse-point validation below ensures we never operate on a junction.
@@ -190,10 +198,7 @@ pub fn get_db_path() -> Result<PathBuf, String> {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(e) => {
-            return Err(format!(
-                "Failed to create ProgramData directory {:?}: {}",
-                dir, e
-            ));
+            return Err(format!("Failed to create data directory {:?}: {}", dir, e));
         }
     }
 
@@ -203,6 +208,19 @@ pub fn get_db_path() -> Result<PathBuf, String> {
 
     let _ = DATA_DIR.set(dir);
     Ok(data_dir().join("search_index.db"))
+}
+
+/// `<service dir>\data` when the service exe is NOT under the system Program
+/// Files directory (portable in-place layout); `None` keeps the upstream
+/// ProgramData default for installer layouts.
+fn portable_data_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let service_dir = exe.parent()?.to_path_buf();
+    let normalized = service_dir.to_string_lossy().replace('/', "\\").to_lowercase();
+    if normalized.contains("\\program files") {
+        return None;
+    }
+    Some(service_dir.join("data"))
 }
 
 /// Invalidate all regenerable index artifacts before installing/updating the

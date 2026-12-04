@@ -109,14 +109,28 @@ if ($query -match "标记为删除|MARKED_FOR_DELETE|marked for deletion") {
 }
 
 # ---- 5. 可选：清理索引数据 ----
-$dataDir = Join-Path $env:ProgramData "MTT-File-Manager"
+# 便携布局：数据目录 = 服务 exe 同目录的 data\；老安装 = C:\ProgramData\MTT-File-Manager。
+$svcPath = (Get-CimInstance Win32_Service -Filter "Name='MTTFileManagerSearch'" -ErrorAction SilentlyContinue).PathName
+$dataDir = $null
+if ($svcPath) {
+    $exePath = ($svcPath -replace '^"', '' -replace '"$', '')
+    $dataDir = Join-Path (Split-Path -Parent $exePath) "data"
+    if (-not (Test-Path $dataDir)) {
+        $legacy = Join-Path $env:ProgramData "MTT-File-Manager"
+        if (Test-Path $legacy) { $dataDir = $legacy }
+    }
+} elseif (Test-Path (Join-Path $env:ProgramData "MTT-File-Manager")) {
+    $dataDir = Join-Path $env:ProgramData "MTT-File-Manager"
+}
 if ($PurgeData) {
-    if (Test-Path $dataDir) {
+    if ($dataDir -and (Test-Path $dataDir)) {
         Remove-Item $dataDir -Recurse -Force
         Write-Host "索引数据已删除：$dataDir"
     }
 } else {
-    Write-Host "索引数据保留在 $dataDir（如需一并删除，请加 -PurgeData 参数重跑）。"
+    if ($dataDir) {
+        Write-Host "索引数据保留在 $dataDir（如需一并删除，请加 -PurgeData 参数重跑）。"
+    }
 }
 
 Read-Host "按回车键关闭窗口"
