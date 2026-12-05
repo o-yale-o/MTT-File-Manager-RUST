@@ -683,22 +683,17 @@ fn render_virtual_text(
                     sel.focused = false;
                 }
             }
-            // Right-click inside the preview viewport: focus the preview and
-            // offer the two editing commands it supports. The menu itself is
-            // still a TEXT-area feature: a right-click over the gutter / empty
-            // area only focuses, it never opens the menu. NOTE: an open popup
-            // must keep having `context_menu` called EVERY frame or egui stops
-            // rendering it — and `interact_pointer_pos()` is Some ONLY on
-            // frames with an actual click/drag — so an open menu bypasses the
-            // position gate.
+            // Right-click anywhere inside the preview viewport: focus the
+            // preview and offer the two editing commands it supports (全选 /
+            // 复制). NOTE: an open popup must keep having `context_menu`
+            // called EVERY frame or egui stops rendering it — and
+            // `interact_pointer_pos()` is Some ONLY on frames with an actual
+            // click/drag — so an open menu bypasses any position gate (the
+            // menu is unconditionally re-rendered while open).
             if response.secondary_clicked() {
                 sel.focused = true;
             }
-            let menu_open = response.context_menu_opened();
-            let menu_over_text = ui
-                .input(|i| i.pointer.interact_pos())
-                .map_or(false, |p| p.x >= text_left && p.y < content_rect.bottom());
-            if menu_open || (response.secondary_clicked() && menu_over_text) {
+            if response.context_menu_opened() || response.secondary_clicked() {
                 response.context_menu(|ui| {
                 if ui
                     .button(rust_i18n::t!("preview.text_select_all"))
@@ -1697,10 +1692,10 @@ mod selection_tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// The menu belongs to the text area only: the line-number gutter neither
-    /// opens it nor throws the selection away.
+    /// The whole viewport is one interactive area now: a right-click on the
+    /// gutter opens the menu too and keeps the selection it offers to copy.
     #[test]
-    fn right_click_on_the_gutter_does_not_open_the_menu() {
+    fn right_click_on_the_gutter_opens_the_menu_and_keeps_the_selection() {
         let content = "第一行内容 abc\n第二行内容 def\n第三行内容 ghi\n";
         let (path, ctx) = temp_preview("probe.txt", content);
         let sel_id = egui::Id::new("text_preview_selection").with(path.as_os_str());
@@ -1731,8 +1726,8 @@ mod selection_tests {
             vec![click_button(pos, PointerButton::Secondary, false)],
         );
         assert!(
-            !egui::Popup::is_any_open(&ctx),
-            "the gutter must not open the preview menu"
+            egui::Popup::is_any_open(&ctx),
+            "the gutter right-click must open the preview menu"
         );
         let sel = ctx
             .data(|d| d.get_temp::<TextSelection>(sel_id))
