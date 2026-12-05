@@ -625,14 +625,15 @@ fn render_virtual_text(
                 }
             }
 
-            // Text selection over the TEXT area, gutter excluded: the gutter
-            // keeps its line numbers/fold arrows, and the right-click menu must
-            // only appear over text (never over the numbers or scrollbars).
+            // The WHOLE preview viewport is interactive (MadEdit behavior):
+            // clicking the gutter or the empty area below short content must
+            // still focus the preview. Text-position hits stay limited to the
+            // text columns of existing rows; the right-click menu still only
+            // opens over the text area.
             let interact_rect = egui::Rect::from_min_max(
-                egui::pos2(text_left, content_rect.top()),
-                content_rect.max,
-            )
-            .intersect(clip);
+                egui::pos2(clip.left(), clip.top()),
+                egui::pos2(clip.right(), clip.bottom()),
+            );
             let response = ui.interact(
                 interact_rect,
                 ui.id().with(("text_preview_sel", path.as_os_str())),
@@ -662,11 +663,13 @@ fn render_virtual_text(
                 }
                 None
             };
-            // Clicking anywhere OUTSIDE the preview panel (file list, toolbar,
-            // other panels) returns the focus to the main window. Clicks on
-            // the gutter clear the selection as well. Only PRIMARY clicks do
-            // this: a secondary click opens the menu and must keep the
-            // selection it is about to copy.
+            // Clicking OUTSIDE the preview panel (file list, toolbar, other
+            // panels) returns the focus to the main window. Clicks INSIDE the
+            // panel always keep/gain the focus now — the gutter and the empty
+            // area below short content clear the selection but still focus the
+            // preview (handled by the `pressed` branch below). Only PRIMARY
+            // clicks do this: a secondary click opens the menu and must keep
+            // the selection it is about to copy.
             if sel.focused && ui.input(|i| i.pointer.primary_clicked()) {
                 let panel = TEXT_PREVIEW_RECT.lock().unwrap();
                 let inside_panel = ui
@@ -674,23 +677,29 @@ fn render_virtual_text(
                     .and_then(|p| panel.map(|r| r.contains(p)))
                     .unwrap_or(false);
                 drop(panel);
-                let inside_text = inside_panel
-                    && ui
-                        .input(|i| i.pointer.interact_pos())
-                        .map_or(false, |p| p.x >= text_left);
-                if !inside_text {
+                if !inside_panel {
                     sel.anchor = None;
                     sel.caret = None;
                     sel.focused = false;
                 }
             }
-            // Right-click inside the text area: focus the preview and offer the
-            // two editing commands it supports. The menu is attached to the
-            // TEXT response only, so it never opens over the gutter.
+            // Right-click inside the preview viewport: focus the preview and
+            // offer the two editing commands it supports. The menu itself is
+            // still a TEXT-area feature: a right-click over the gutter / empty
+            // area only focuses, it never opens the menu. NOTE: an open popup
+            // must keep having `context_menu` called EVERY frame or egui stops
+            // rendering it — and `interact_pointer_pos()` is Some ONLY on
+            // frames with an actual click/drag — so an open menu bypasses the
+            // position gate.
             if response.secondary_clicked() {
                 sel.focused = true;
             }
-            response.context_menu(|ui| {
+            let menu_open = response.context_menu_opened();
+            let menu_over_text = ui
+                .input(|i| i.pointer.interact_pos())
+                .map_or(false, |p| p.x >= text_left && p.y < content_rect.bottom());
+            if menu_open || (response.secondary_clicked() && menu_over_text) {
+                response.context_menu(|ui| {
                 if ui
                     .button(rust_i18n::t!("preview.text_select_all"))
                     .clicked()
@@ -708,21 +717,25 @@ fn render_virtual_text(
                     menu_copy = true;
                     ui.close();
                 }
-            });
+                });
+            }
             let pressed = response.drag_started() || response.clicked();
             let dragging = response.dragged();
             if pressed {
                 if let Some(p) = pointer {
-                    if p.x >= text_left {
+                    // Any click inside the preview viewport focuses it.
+                    sel.focused = true;
+                    // A caret/selection is only placed on the TEXT columns of
+                    // existing rows; the gutter and the empty area below short
+                    // content just clear the selection (focus stays).
+                    if p.x >= text_left && p.y < content_rect.bottom() {
                         if let Some(pos) = hit(p) {
                             sel.anchor = Some(pos);
                             sel.caret = Some(pos);
-                            sel.focused = true;
                         }
                     } else {
                         sel.anchor = None;
                         sel.caret = None;
-                        sel.focused = false;
                     }
                 }
             } else if dragging {
@@ -1637,7 +1650,10 @@ mod selection_tests {
     #[test]
     fn right_click_in_the_text_area_keeps_selection_and_opens_menu() {
         let content = "第一行内容 abc\n第二行内容 def\n第三行内容 ghi\n";
-        let (path, ctx) = temp_preview("probe.txt", content);
+        // Distinct file names: tests run in parallel in ONE process sharing one
+        // temp dir — a same-named file deleted by the gutter test's cleanup
+        // used to yank the file out from under this test's render frame.
+        let (path, ctx) = temp_preview("probe_menu.txt", content);
         let sel_id = egui::Id::new("text_preview_selection").with(path.as_os_str());
         ctx.data_mut(|d| {
             d.insert_temp(
@@ -1724,6 +1740,81 @@ mod selection_tests {
         assert!(
             !sel.is_empty(),
             "a right-click on the gutter must not clear the selection: {sel:?}"
+        );
+        assert!(
+            sel.focused,
+            "a right-click anywhere in the preview viewport must focus it: {sel:?}"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Any PRIMARY click inside the preview viewport focuses it — including
+    /// the line-number gutter and the empty area below short content (both
+    /// used to steal the focus back to the main window).
+    #[test]
+    fn clicks_on_the_gutter_and_empty_area_focus_the_preview() {
+        let content = "one line only\n";
+        let (path, ctx) = temp_preview("short.txt", content);
+        let sel_id = egui::Id::new("text_preview_selection").with(path.as_os_str());
+        // Start UNfocused: the old behavior could never gain focus from these
+        // clicks at all.
+        let mut t = 0.0f64;
+        run_preview(&ctx, &path, &mut t, vec![]);
+        // (3, 300) — inside the viewport but far below the single text row.
+        let empty = egui::pos2(400.0, 300.0);
+        run_preview(
+            &ctx,
+            &path,
+            &mut t,
+            vec![Event::PointerMoved(empty), click_button(empty, PointerButton::Primary, true)],
+        );
+        run_preview(&ctx, &path, &mut t, vec![click_button(empty, PointerButton::Primary, false)]);
+        let sel = ctx
+            .data(|d| d.get_temp::<TextSelection>(sel_id))
+            .unwrap_or_default();
+        assert!(sel.focused, "a click on the empty area below the text must focus the preview: {sel:?}");
+        assert!(sel.is_empty(), "the empty-area click must not place a caret: {sel:?}");
+
+        // Gutter click: gains focus, still no selection.
+        let gutter = egui::pos2(5.0, 12.0);
+        run_preview(
+            &ctx,
+            &path,
+            &mut t,
+            vec![Event::PointerMoved(gutter), click_button(gutter, PointerButton::Primary, true)],
+        );
+        run_preview(&ctx, &path, &mut t, vec![click_button(gutter, PointerButton::Primary, false)]);
+        let sel = ctx
+            .data(|d| d.get_temp::<TextSelection>(sel_id))
+            .unwrap_or_default();
+        assert!(sel.focused, "a primary click on the gutter must focus the preview: {sel:?}");
+        assert!(sel.is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// A PRIMARY click on the TEXT rows still places the caret (and focuses).
+    #[test]
+    fn text_click_still_places_the_caret() {
+        let content = "hello world\nsecond line\n";
+        let (path, ctx) = temp_preview("caret.txt", content);
+        let sel_id = egui::Id::new("text_preview_selection").with(path.as_os_str());
+        let mut t = 0.0f64;
+        run_preview(&ctx, &path, &mut t, vec![]);
+        let pos = egui::pos2(80.0, 12.0);
+        run_preview(
+            &ctx,
+            &path,
+            &mut t,
+            vec![Event::PointerMoved(pos), click_button(pos, PointerButton::Primary, true)],
+        );
+        run_preview(&ctx, &path, &mut t, vec![click_button(pos, PointerButton::Primary, false)]);
+        let sel = ctx
+            .data(|d| d.get_temp::<TextSelection>(sel_id))
+            .unwrap_or_default();
+        assert!(sel.focused);
+        assert!(
+            matches!(sel.caret, Some((0, c)) if c > 0),
+            "click at x=80 must land on the first row's text, got {sel:?}"
         );
         let _ = std::fs::remove_file(&path);
     }
