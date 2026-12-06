@@ -62,6 +62,7 @@ pub mod preferences;
 mod preview_lifecycle;
 pub mod rectangle_selection;
 pub mod recycle_bin_ops;
+pub(crate) mod search_service;
 pub mod selection;
 mod selection_size;
 pub mod shutdown;

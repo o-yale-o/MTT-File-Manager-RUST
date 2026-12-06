@@ -6,6 +6,14 @@ use mtt_search_protocol::VolumeStatus;
 
 use crate::app::folder_size_notice::{access_percent, is_preparing};
 
+/// Preference key recording the installer generation whose initial indexing
+/// already completed (previously duplicated as a literal in
+/// `init_preferences.rs` and a constant in `operations::global_search`).
+pub(crate) const INITIAL_INDEXING_COMPLETED_GENERATION_PREF: &str =
+    "initial_indexing_completed_generation";
+/// Generation value for portable setups, which have no installer generation.
+pub(crate) const PORTABLE_INSTALLATION_GENERATION: &str = "portable";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InitialIndexingNoticeEvent {
     None,
@@ -71,10 +79,7 @@ impl InitialIndexingNotice {
             return InitialIndexingNoticeEvent::None;
         }
 
-        self.observed_full_scan |= volumes.iter().any(|volume| {
-            volume.state == "scanning"
-                && matches!(volume.phase.as_str(), "scanning_mft" | "filesystem_scan")
-        });
+        self.observed_full_scan |= volumes.iter().any(|volume| volume.is_full_scan());
 
         if !self.observed_full_scan {
             if initial_indexing_complete(available, volumes) {
@@ -116,7 +121,7 @@ impl InitialIndexingNotice {
 }
 
 fn initial_indexing_complete(available: bool, volumes: &[VolumeStatus]) -> bool {
-    available && !volumes.is_empty() && volumes.iter().all(|volume| volume.state == "ready")
+    available && !volumes.is_empty() && volumes.iter().all(|volume| volume.is_ready())
 }
 
 #[cfg(test)]

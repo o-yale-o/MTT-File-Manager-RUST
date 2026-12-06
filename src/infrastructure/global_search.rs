@@ -1,11 +1,13 @@
 //! Client for communicating with the MTT Search Service via Named Pipes.
 
-use mtt_search_protocol::*;
+use crate::infrastructure::ipc_error;
+use crate::infrastructure::windows::OwnedHandle;
+use mtt_search_protocol::{SERVICE_EXE_NAME, SERVICE_NAME, *};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, ERROR_PIPE_BUSY, HANDLE};
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_FLAGS_AND_ATTRIBUTES,
-    FILE_SHARE_NONE, OPEN_EXISTING,
+    CreateFileW, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_NONE, OPEN_EXISTING,
+    SECURITY_IMPERSONATION, SECURITY_SQOS_PRESENT,
 };
 use windows::Win32::System::Pipes::{
     GetNamedPipeServerProcessId, GetNamedPipeServerSessionId, PeekNamedPipe,
@@ -24,71 +26,96 @@ pub struct SearchPage {
     pub total_matches: Option<u32>,
 }
 
-/// Send a search query to the service and return results.
-pub fn search(query: &str, offset: u32, limit: u32) -> Result<SearchPage, String> {
-    let pipe = open_pipe()?;
+/// Owned named-pipe handle; closing is guaranteed by `Drop`, so request
+/// handlers are a guard plus a single `match` instead of an IIFE plus a
+/// manual `CloseHandle`.
+struct PipeConnection(HANDLE);
 
-    let result = (|| {
-        let request = SearchRequest::Query {
+impl PipeConnection {
+    fn open() -> Result<Self, String> {
+        open_pipe().map(PipeConnection)
+    }
+
+    fn handle(&self) -> HANDLE {
+        self.0
+    }
+
+    /// Write one request and read one validated response with the given
+    /// I/O timeout.
+    fn round_trip(
+        &self,
+        request: &SearchRequest,
+        timeout_ms: u64,
+    ) -> Result<SearchResponse, String> {
+        write_message(self.0, request)?;
+        read_validated_response(self.0, timeout_ms)
+    }
+}
+
+impl Drop for PipeConnection {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+/// Send a search query to the service and return results.
+///
+/// Synchronous pipe I/O: MUST NOT be called from the UI thread — see
+/// docs/卡死排查.md (UI 线程同步访问管道 1–3 s/次).
+pub fn search(query: &str, offset: u32, limit: u32) -> Result<SearchPage, String> {
+    let pipe = PipeConnection::open()?;
+    let response = pipe.round_trip(
+        &SearchRequest::Query {
             text: query.to_string(),
             offset,
             limit,
-        };
-        write_message(pipe, &request)?;
-        let response = read_validated_response(pipe, SEARCH_PIPE_IO_TIMEOUT_MS)?;
+        },
+        SEARCH_PIPE_IO_TIMEOUT_MS,
+    )?;
 
-        match response {
-            SearchResponse::Results {
-                items,
-                has_more,
-                total_matches,
-            } => Ok(SearchPage {
-                items,
-                has_more,
-                total_matches,
-            }),
-            SearchResponse::Error(e) => Err(e),
-            _ => Err("Unexpected response type".into()),
-        }
-    })();
-
-    unsafe {
-        let _ = CloseHandle(pipe);
+    match response {
+        SearchResponse::Results {
+            items,
+            has_more,
+            total_matches,
+        } => Ok(SearchPage {
+            items,
+            has_more,
+            total_matches,
+        }),
+        SearchResponse::Error(e) => Err(e),
+        _ => Err("Unexpected response type".into()),
     }
-
-    result
 }
 
 /// Ask the service to warm its in-memory index, bringing paged-out memory back to RAM.
 /// Fire-and-forget: the service responds immediately and warms in the background.
+///
+/// Synchronous pipe I/O: MUST NOT be called from the UI thread — see
+/// docs/卡死排查.md (UI 线程同步访问管道 1–3 s/次).
 pub fn warm_index() -> Result<(), String> {
-    let pipe = open_pipe()?;
+    let pipe = PipeConnection::open()?;
+    let response = pipe.round_trip(&SearchRequest::WarmIndex, CONTROL_PIPE_IO_TIMEOUT_MS)?;
 
-    let result = (|| {
-        write_message(pipe, &SearchRequest::WarmIndex)?;
-        let response = read_validated_response(pipe, CONTROL_PIPE_IO_TIMEOUT_MS)?;
-
-        match response {
-            SearchResponse::WarmStarted => Ok(()),
-            SearchResponse::Error(e) => Err(e),
-            _ => Err("Unexpected response type".into()),
-        }
-    })();
-
-    unsafe {
-        let _ = CloseHandle(pipe);
+    match response {
+        SearchResponse::WarmStarted => Ok(()),
+        SearchResponse::Error(e) => Err(e),
+        _ => Err("Unexpected response type".into()),
     }
-
-    result
 }
 
 /// Check if the service is running.
+///
+/// Synchronous pipe I/O: MUST NOT be called from the UI thread — see
+/// docs/卡死排查.md (UI 线程同步访问管道 1–3 s/次).
 pub fn ping() -> bool {
-    let pipe = match open_pipe() {
+    let pipe = match PipeConnection::open() {
         Ok(pipe) => pipe,
         Err(e) => {
             // Service may be saturated but alive; don't mark as offline immediately.
-            if e.contains("All pipe instances are busy") {
+            if ipc_error::is_pipe_busy(ipc_error::classify(&e)) {
                 log::debug!("[GLOBAL-SEARCH] Ping: service busy");
                 return true;
             }
@@ -96,25 +123,21 @@ pub fn ping() -> bool {
         }
     };
 
-    let ping_write = write_message(pipe, &SearchRequest::Ping);
+    let ping_write = write_message(pipe.handle(), &SearchRequest::Ping);
     let ping_read = if ping_write.is_ok() {
-        read_validated_response(pipe, CONTROL_PIPE_IO_TIMEOUT_MS)
+        read_validated_response(pipe.handle(), CONTROL_PIPE_IO_TIMEOUT_MS)
     } else {
         Err(ping_write
             .err()
             .unwrap_or_else(|| "Ping write failed".to_string()))
     };
 
-    unsafe {
-        let _ = CloseHandle(pipe);
-    }
-
     match &ping_read {
         Ok(SearchResponse::Pong) => true,
         Ok(_) => false,
         Err(e) => {
             // Transient pipe errors still mean the service is alive.
-            if is_transient_pipe_error(e) {
+            if ipc_error::is_transient_pipe_error(ipc_error::classify(e)) {
                 return true;
             }
             log::warn!("[GLOBAL-SEARCH] Ping failed: {}", e);
@@ -123,37 +146,19 @@ pub fn ping() -> bool {
     }
 }
 
-fn is_transient_pipe_error(message: &str) -> bool {
-    let m = message.to_ascii_lowercase();
-    m.contains("all pipe instances are busy")
-        || m.contains("no process is on the other end of the pipe")
-        || m.contains("pipe closed during read")
-        || m.contains("peeknamedpipe failed")
-        || m.contains("search service timeout")
-        || m.contains("readfile failed")
-        || m.contains("writefile failed")
-}
-
 /// Get index status from the service.
+///
+/// Synchronous pipe I/O: MUST NOT be called from the UI thread — see
+/// docs/卡死排查.md (UI 线程同步访问管道 1–3 s/次).
 pub fn get_status() -> Result<IndexStatusInfo, String> {
-    let pipe = open_pipe()?;
+    let pipe = PipeConnection::open()?;
+    let response = pipe.round_trip(&SearchRequest::GetStatus, CONTROL_PIPE_IO_TIMEOUT_MS)?;
 
-    let result = (|| {
-        write_message(pipe, &SearchRequest::GetStatus)?;
-        let response = read_validated_response(pipe, CONTROL_PIPE_IO_TIMEOUT_MS)?;
-
-        match response {
-            SearchResponse::Status(info) => Ok(info),
-            SearchResponse::Error(e) => Err(e),
-            _ => Err("Unexpected response type".into()),
-        }
-    })();
-
-    unsafe {
-        let _ = CloseHandle(pipe);
+    match response {
+        SearchResponse::Status(info) => Ok(info),
+        SearchResponse::Error(e) => Err(e),
+        _ => Err("Unexpected response type".into()),
     }
-
-    result
 }
 
 /// Timeout for the lightweight CheckPathsModified request.
@@ -176,69 +181,62 @@ const DEFAULT_MAX_RESPONSE_PAYLOAD: usize = 1024 * 1024;
 /// modified (via USN journal) within the last `threshold_secs` seconds.
 /// Returns the subset of paths that changed. Useful for tab-switch staleness
 /// detection on NTFS volumes without any disk I/O in the app process.
+///
+/// Synchronous pipe I/O: MUST NOT be called from the UI thread — see
+/// docs/卡死排查.md (UI 线程同步访问管道 1–3 s/次).
 pub fn check_paths_modified(paths: &[String], threshold_secs: u32) -> Result<Vec<String>, String> {
     if paths.is_empty() {
         return Ok(Vec::new());
     }
 
-    let pipe = open_pipe()?;
-
-    let result = (|| {
-        let request = SearchRequest::CheckPathsModified {
+    let pipe = PipeConnection::open()?;
+    let response = pipe.round_trip(
+        &SearchRequest::CheckPathsModified {
             paths: paths.to_vec(),
             threshold_secs,
-        };
-        write_message(pipe, &request)?;
-        let response = read_validated_response(pipe, CHECK_PATHS_TIMEOUT_MS)?;
+        },
+        CHECK_PATHS_TIMEOUT_MS,
+    )?;
 
-        match response {
-            SearchResponse::PathsModified { modified } => Ok(modified),
-            SearchResponse::Error(e) => Err(e),
-            _ => Err("Unexpected response type".into()),
-        }
-    })();
-
-    unsafe {
-        let _ = CloseHandle(pipe);
+    match response {
+        SearchResponse::PathsModified { modified } => Ok(modified),
+        SearchResponse::Error(e) => Err(e),
+        _ => Err("Unexpected response type".into()),
     }
-
-    result
 }
 
 /// Request the total size of a folder from the search service's in-memory
 /// MFT-based index. Only works for NTFS volumes with sizes loaded.
 /// Returns `(total_size, file_count, folder_count)` on success.
+///
+/// Synchronous pipe I/O: MUST NOT be called from the UI thread — see
+/// docs/卡死排查.md (UI 线程同步访问管道 1–3 s/次).
 pub fn folder_size(path: &std::path::Path) -> Result<(u64, u64, u64), String> {
     let path_str = path.to_string_lossy().to_string();
-    let pipe = open_pipe()?;
+    let pipe = PipeConnection::open()?;
+    let response = pipe.round_trip(
+        &SearchRequest::FolderSize { path: path_str },
+        FOLDER_SIZE_TIMEOUT_MS,
+    )?;
 
-    let result = (|| {
-        let request = SearchRequest::FolderSize { path: path_str };
-        write_message(pipe, &request)?;
-        let response = read_validated_response(pipe, FOLDER_SIZE_TIMEOUT_MS)?;
-
-        match response {
-            SearchResponse::FolderSize {
-                total_size,
-                file_count,
-                folder_count,
-                ..
-            } => Ok((total_size, file_count, folder_count)),
-            SearchResponse::Error(e) => Err(e),
-            _ => Err("Unexpected response type".into()),
-        }
-    })();
-
-    unsafe {
-        let _ = CloseHandle(pipe);
+    match response {
+        SearchResponse::FolderSize {
+            total_size,
+            file_count,
+            folder_count,
+            ..
+        } => Ok((total_size, file_count, folder_count)),
+        SearchResponse::Error(e) => Err(e),
+        _ => Err("Unexpected response type".into()),
     }
-
-    result
 }
 
 /// Request a full-volume snapshot for disk usage analysis from the search
 /// service's in-memory MFT/USN index. NTFS volumes only; the service copies
 /// its live index (no new disk I/O).
+///
+/// Synchronous pipe I/O: MUST NOT be called from the UI thread — see
+/// docs/卡死排查.md (UI 线程同步访问管道 1–3 s/次).
 pub fn fetch_disk_analysis(drive_letter: char) -> Result<DiskAnalysisSnapshot, String> {
     fetch_disk_analysis_cancellable(drive_letter, || false)?
         .ok_or_else(|| "Disk analysis cancelled".to_string())
@@ -246,6 +244,9 @@ pub fn fetch_disk_analysis(drive_letter: char) -> Result<DiskAnalysisSnapshot, S
 
 /// Cancellable variant used by the standalone analyzer's latest-wins worker.
 /// Returning `Ok(None)` means a newer request superseded this transfer.
+///
+/// Synchronous pipe I/O: MUST NOT be called from the UI thread — see
+/// docs/卡死排查.md (UI 线程同步访问管道 1–3 s/次).
 pub fn fetch_disk_analysis_cancellable<F>(
     drive_letter: char,
     is_cancelled: F,
@@ -259,47 +260,42 @@ where
     };
     request.validate()?;
 
-    let pipe = open_pipe()?;
-    let result = (|| {
-        if is_cancelled() {
-            return Ok(None);
-        }
-        write_message(pipe, &request)?;
-        let Some(response): Option<SearchResponse> = read_response_cancellable(
-            pipe,
-            DISK_ANALYSIS_HEADER_TIMEOUT_MS,
-            DISK_ANALYSIS_PAYLOAD_TIMEOUT_MS,
-            mtt_search_protocol::MAX_DISK_ANALYSIS_PAYLOAD_BYTES,
-            &is_cancelled,
-        )?
-        else {
-            return Ok(None);
-        };
-        response.validate()?;
-
-        match response {
-            SearchResponse::DiskAnalysis(snapshot)
-                if snapshot.drive_letter.to_ascii_uppercase() == requested_letter =>
-            {
-                Ok(Some(*snapshot))
-            }
-            SearchResponse::DiskAnalysis(snapshot) => Err(format!(
-                "Disk analysis response letter mismatch: requested {}, received {}",
-                requested_letter, snapshot.drive_letter
-            )),
-            SearchResponse::Error(e) => Err(e),
-            _ => Err("Unexpected response type".into()),
-        }
-    })();
-
-    unsafe {
-        let _ = CloseHandle(pipe);
+    let pipe = PipeConnection::open()?;
+    if is_cancelled() {
+        return Ok(None);
     }
+    write_message(pipe.handle(), &request)?;
+    let Some(response): Option<SearchResponse> = read_response_cancellable(
+        pipe.handle(),
+        DISK_ANALYSIS_HEADER_TIMEOUT_MS,
+        DISK_ANALYSIS_PAYLOAD_TIMEOUT_MS,
+        mtt_search_protocol::MAX_DISK_ANALYSIS_PAYLOAD_BYTES,
+        &is_cancelled,
+    )?
+    else {
+        return Ok(None);
+    };
+    response.validate()?;
 
-    result
+    match response {
+        SearchResponse::DiskAnalysis(snapshot)
+            if snapshot.drive_letter.to_ascii_uppercase() == requested_letter =>
+        {
+            Ok(Some(*snapshot))
+        }
+        SearchResponse::DiskAnalysis(snapshot) => Err(format!(
+            "Disk analysis response letter mismatch: requested {}, received {}",
+            requested_letter, snapshot.drive_letter
+        )),
+        SearchResponse::Error(e) => Err(e),
+        _ => Err("Unexpected response type".into()),
+    }
 }
 
 /// Request a point-in-time health snapshot for a physical drive.
+///
+/// Synchronous pipe I/O: MUST NOT be called from the UI thread — see
+/// docs/卡死排查.md (UI 线程同步访问管道 1–3 s/次).
 pub fn drive_health(drive_letter: char, background: bool) -> Result<DriveHealthSnapshot, String> {
     let requested_letter = drive_letter.to_ascii_uppercase();
     let request = SearchRequest::GetDriveHealth {
@@ -308,31 +304,22 @@ pub fn drive_health(drive_letter: char, background: bool) -> Result<DriveHealthS
     };
     request.validate()?;
 
-    let pipe = open_pipe()?;
-    let result = (|| {
-        write_message(pipe, &request)?;
-        let response = read_validated_response(pipe, DRIVE_HEALTH_PIPE_IO_TIMEOUT_MS)?;
+    let pipe = PipeConnection::open()?;
+    let response = pipe.round_trip(&request, DRIVE_HEALTH_PIPE_IO_TIMEOUT_MS)?;
 
-        match response {
-            SearchResponse::DriveHealth(snapshot)
-                if snapshot.drive_letter.to_ascii_uppercase() == requested_letter =>
-            {
-                Ok(*snapshot)
-            }
-            SearchResponse::DriveHealth(snapshot) => Err(format!(
-                "Drive health response letter mismatch: requested {}, received {}",
-                requested_letter, snapshot.drive_letter
-            )),
-            SearchResponse::Error(error) => Err(error),
-            _ => Err("Unexpected response type".into()),
+    match response {
+        SearchResponse::DriveHealth(snapshot)
+            if snapshot.drive_letter.to_ascii_uppercase() == requested_letter =>
+        {
+            Ok(*snapshot)
         }
-    })();
-
-    unsafe {
-        let _ = CloseHandle(pipe);
+        SearchResponse::DriveHealth(snapshot) => Err(format!(
+            "Drive health response letter mismatch: requested {}, received {}",
+            requested_letter, snapshot.drive_letter
+        )),
+        SearchResponse::Error(error) => Err(error),
+        _ => Err("Unexpected response type".into()),
     }
-
-    result
 }
 
 fn open_pipe() -> Result<HANDLE, String> {
@@ -345,8 +332,8 @@ fn open_pipe() -> Result<HANDLE, String> {
     const BUSY_WAIT_MS: u64 = 150;
 
     let mut last_error = String::from("Search service not available");
-    // SEC/UX: SECURITY_SQOS_PRESENT (0x00100000) | SECURITY_IMPERSONATION (0x00020000).
-    // Without these flags the named-pipe client defaults to SECURITY_ANONYMOUS,
+    // SEC: SECURITY_SQOS_PRESENT | SECURITY_IMPERSONATION. Without these flags
+    // the named-pipe client defaults to SECURITY_ANONYMOUS,
     // which means the (trusted, LocalSystem) service cannot impersonate the
     // client to perform NT access checks on resources the client owns. The
     // service-side authorization (`current_client_can_read_path`) needs at
@@ -354,7 +341,7 @@ fn open_pipe() -> Result<HANDLE, String> {
     // the client's token; otherwise every system folder the user CAN read
     // would still be reported as inaccessible. The service is trusted code
     // we wrote, so granting it impersonation rights is intentional.
-    const FILE_FLAGS: u32 = FILE_ATTRIBUTE_NORMAL.0 | 0x00100000 | 0x00020000;
+    let file_flags = FILE_ATTRIBUTE_NORMAL | SECURITY_SQOS_PRESENT | SECURITY_IMPERSONATION;
     for _ in 0..BUSY_RETRY_COUNT {
         unsafe {
             match CreateFileW(
@@ -363,7 +350,7 @@ fn open_pipe() -> Result<HANDLE, String> {
                 FILE_SHARE_NONE,
                 None,
                 OPEN_EXISTING,
-                FILE_FLAGS_AND_ATTRIBUTES(FILE_FLAGS),
+                file_flags,
                 None,
             ) {
                 Ok(handle) => {
@@ -394,6 +381,61 @@ fn open_pipe() -> Result<HANDLE, String> {
     Err(last_error)
 }
 
+/// 10 s TTL for the SCM verification result, keyed by server PID
+/// (docs/卡死排查.md: the SCM query is synchronous and ran on every pipe
+/// open). A different PID invalidates the entry immediately.
+const SCM_PID_CACHE_TTL_MS: u64 = 10_000;
+
+/// Testable core of the SCM verification cache: remembers one verified
+/// server PID and how fresh that verification is.
+///
+/// Risk note: if the service process exits and its PID is reused by another
+/// process within the 10 s window while that process squats the pipe name,
+/// the SCM comparison is skipped once for that peer. The window is ≤10 s and
+/// requires an exact PID reuse, a trade-off accepted for removing the
+/// synchronous SCM query from every pipe open.
+struct PidCache {
+    pid: Option<u32>,
+    verified_at: Option<std::time::Instant>,
+}
+
+impl PidCache {
+    const fn new() -> Self {
+        Self {
+            pid: None,
+            verified_at: None,
+        }
+    }
+
+    /// True when `pid` was verified recently enough to skip the SCM query.
+    fn is_fresh(&self, pid: u32, now: std::time::Instant) -> bool {
+        self.pid == Some(pid)
+            && self.verified_at.is_some_and(|at| {
+                now.duration_since(at) <= std::time::Duration::from_millis(SCM_PID_CACHE_TTL_MS)
+            })
+    }
+
+    fn record(&mut self, pid: u32, now: std::time::Instant) {
+        self.pid = Some(pid);
+        self.verified_at = Some(now);
+    }
+}
+
+static SCM_PID_CACHE: std::sync::Mutex<PidCache> = std::sync::Mutex::new(PidCache::new());
+
+fn scm_pid_cache_hit(server_pid: u32) -> bool {
+    SCM_PID_CACHE
+        .lock()
+        .map(|cache| cache.is_fresh(server_pid, std::time::Instant::now()))
+        .unwrap_or(false)
+}
+
+fn scm_pid_cache_record(server_pid: u32) {
+    if let Ok(mut cache) = SCM_PID_CACHE.lock() {
+        cache.record(server_pid, std::time::Instant::now());
+    }
+}
+
 /// SEC: Verify that the named pipe server belongs to the legitimate search service.
 ///
 /// Threat model: a non-privileged local attacker pre-creates the pipe name
@@ -416,7 +458,7 @@ fn open_pipe() -> Result<HANDLE, String> {
 /// without accepting arbitrary same-name pipe servers.
 fn verify_server_process(pipe: HANDLE) -> Result<(), String> {
     use windows::core::PWSTR;
-    use windows::Win32::Foundation::{CloseHandle as Win32CloseHandle, ERROR_ACCESS_DENIED};
+    use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
     use windows::Win32::System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
         PROCESS_QUERY_LIMITED_INFORMATION,
@@ -431,12 +473,20 @@ fn verify_server_process(pipe: HANDLE) -> Result<(), String> {
         return Err("Server PID is 0".into());
     }
 
+    // SCM query results are cached per server PID for 10 s: repeated pipe
+    // opens (tab switches, polls) must not pay the synchronous SCM cost each
+    // time. A PID change invalidates the entry (see `PidCache`).
+    if scm_pid_cache_hit(server_pid) {
+        return Ok(());
+    }
+
     if let Some(service_pid) = query_running_search_service_pid()? {
         if service_pid == server_pid {
             log::debug!(
                 "[SEARCH-CLIENT] Pipe server pid {} matches SCM service pid",
                 server_pid
             );
+            scm_pid_cache_record(server_pid);
             return Ok(());
         }
         return Err(format!(
@@ -455,10 +505,10 @@ fn verify_server_process(pipe: HANDLE) -> Result<(), String> {
             let current_session = current_process_session_id()?;
             if server_session == current_session {
                 let basename = process_basename_from_snapshot(server_pid)?;
-                if basename != "mtt-search-service.exe" {
+                if basename != SERVICE_EXE_NAME {
                     return Err(format!(
-                        "Inaccessible same-session pipe server image is '{}', expected 'mtt-search-service.exe'",
-                        basename
+                        "Inaccessible same-session pipe server image is '{}', expected '{}'",
+                        basename, SERVICE_EXE_NAME
                     ));
                 }
                 log::debug!(
@@ -485,15 +535,8 @@ fn verify_server_process(pipe: HANDLE) -> Result<(), String> {
             ));
         }
     };
-    struct ProcGuard(HANDLE);
-    impl Drop for ProcGuard {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = Win32CloseHandle(self.0);
-            }
-        }
-    }
-    let _proc_guard = ProcGuard(process);
+    let _proc_guard = OwnedHandle::new(process)
+        .ok_or_else(|| "OpenProcess returned an invalid handle".to_string())?;
 
     // (a) Full image path lookup.
     let mut path_buf = [0u16; 1024];
@@ -513,10 +556,10 @@ fn verify_server_process(pipe: HANDLE) -> Result<(), String> {
         .and_then(|n| n.to_str())
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
-    if basename != "mtt-search-service.exe" {
+    if basename != SERVICE_EXE_NAME {
         return Err(format!(
-            "Server image basename is '{}', expected 'mtt-search-service.exe'",
-            basename
+            "Server image basename is '{}', expected '{}'",
+            basename, SERVICE_EXE_NAME
         ));
     }
 
@@ -543,7 +586,6 @@ fn verify_server_process(pipe: HANDLE) -> Result<(), String> {
 }
 
 fn process_basename_from_snapshot(pid: u32) -> Result<String, String> {
-    use windows::Win32::Foundation::CloseHandle as Win32CloseHandle;
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
         TH32CS_SNAPPROCESS,
@@ -551,16 +593,8 @@ fn process_basename_from_snapshot(pid: u32) -> Result<String, String> {
 
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }
         .map_err(|e| format!("CreateToolhelp32Snapshot failed: {}", e))?;
-
-    struct SnapshotGuard(HANDLE);
-    impl Drop for SnapshotGuard {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = Win32CloseHandle(self.0);
-            }
-        }
-    }
-    let _guard = SnapshotGuard(snapshot);
+    let _guard = OwnedHandle::new(snapshot)
+        .ok_or_else(|| "CreateToolhelp32Snapshot returned an invalid handle".to_string())?;
 
     let mut entry = PROCESSENTRY32W {
         dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
@@ -619,7 +653,7 @@ fn query_running_search_service_pid() -> Result<Option<u32>, String> {
         };
     let _manager_guard = ServiceHandleGuard(manager);
 
-    let service_name = wide_null("MTTFileManagerSearch");
+    let service_name = wide_null(SERVICE_NAME);
     let service =
         match unsafe { OpenServiceW(manager, PCWSTR(service_name.as_ptr()), SERVICE_QUERY_STATUS) }
         {
@@ -715,7 +749,6 @@ fn wide_null(value: &str) -> Vec<u16> {
 
 /// Read the `TokenUser` SID octet sequence from a process handle's token.
 fn read_token_user_sid(process: HANDLE) -> Result<Vec<u8>, String> {
-    use windows::Win32::Foundation::CloseHandle as Win32CloseHandle;
     use windows::Win32::Security::{
         GetLengthSid, GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER,
     };
@@ -726,15 +759,8 @@ fn read_token_user_sid(process: HANDLE) -> Result<Vec<u8>, String> {
         OpenProcessToken(process, TOKEN_QUERY, &mut token)
             .map_err(|e| format!("OpenProcessToken failed: {}", e))?;
     }
-    struct TokenGuard(HANDLE);
-    impl Drop for TokenGuard {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = Win32CloseHandle(self.0);
-            }
-        }
-    }
-    let _tg = TokenGuard(token);
+    let _tg = OwnedHandle::new(token)
+        .ok_or_else(|| "OpenProcessToken returned an invalid handle".to_string())?;
 
     let mut needed: u32 = 0;
     unsafe {
@@ -805,23 +831,11 @@ fn read_response<T: for<'de> serde::Deserialize<'de>>(
     timeout_ms: u64,
     max_payload_bytes: usize,
 ) -> Result<T, String> {
-    // Read 4-byte length prefix
-    let mut len_buf = [0u8; 4];
-    read_exact_with_timeout(pipe, &mut len_buf, timeout_ms)?;
-
-    let payload_len = u32::from_le_bytes(len_buf) as usize;
-    if payload_len == 0 || payload_len > max_payload_bytes {
-        return Err(format!(
-            "Invalid payload length: {} (max {})",
-            payload_len, max_payload_bytes
-        ));
-    }
-
-    // Read payload
-    let mut payload = vec![0u8; payload_len];
-    read_exact_with_timeout(pipe, &mut payload, timeout_ms)?;
-
-    decode_message(&payload)
+    let never = || false;
+    // The non-cancelling variant applies the same timeout to header and
+    // payload and can never return `None`.
+    read_response_cancellable(pipe, timeout_ms, timeout_ms, max_payload_bytes, &never)
+        .map(|response| response.expect("a non-cancelling read always completes"))
 }
 
 fn read_response_cancellable<T, F>(
@@ -862,52 +876,6 @@ fn read_validated_response(pipe: HANDLE, timeout_ms: u64) -> Result<SearchRespon
     let resp: SearchResponse = read_response(pipe, timeout_ms, DEFAULT_MAX_RESPONSE_PAYLOAD)?;
     resp.validate()?;
     Ok(resp)
-}
-
-fn read_exact_with_timeout(pipe: HANDLE, buf: &mut [u8], timeout_ms: u64) -> Result<(), String> {
-    let start = std::time::Instant::now();
-    let mut offset = 0usize;
-
-    while offset < buf.len() {
-        if start.elapsed() > std::time::Duration::from_millis(timeout_ms) {
-            return Err(format!(
-                "Search service timeout waiting response ({}ms)",
-                timeout_ms
-            ));
-        }
-
-        let mut total_avail: u32 = 0;
-        unsafe {
-            PeekNamedPipe(pipe, None, 0, None, Some(&mut total_avail), None)
-                .map_err(|e| format!("PeekNamedPipe failed: {}", e))?;
-        }
-
-        if total_avail == 0 {
-            std::thread::sleep(std::time::Duration::from_millis(PIPE_POLL_INTERVAL_MS));
-            continue;
-        }
-
-        let remaining = buf.len() - offset;
-        let to_read = remaining.min(total_avail as usize);
-        let mut bytes_read: u32 = 0;
-        unsafe {
-            ReadFile(
-                pipe,
-                Some(&mut buf[offset..offset + to_read]),
-                Some(&mut bytes_read),
-                None,
-            )
-            .map_err(|e| format!("ReadFile failed: {}", e))?;
-        }
-
-        if bytes_read == 0 {
-            return Err("Pipe closed during read".into());
-        }
-
-        offset += bytes_read as usize;
-    }
-
-    Ok(())
 }
 
 fn read_exact_cancellable<F>(
@@ -957,4 +925,42 @@ where
         offset += bytes_read as usize;
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pid_cache_is_fresh_only_for_same_pid_within_ttl() {
+        let mut cache = PidCache::new();
+        let t0 = std::time::Instant::now();
+        assert!(!cache.is_fresh(42, t0), "empty cache is never fresh");
+
+        cache.record(42, t0);
+        assert!(cache.is_fresh(42, t0));
+        assert!(cache.is_fresh(
+            42,
+            t0 + std::time::Duration::from_millis(SCM_PID_CACHE_TTL_MS)
+        ));
+        assert!(
+            !cache.is_fresh(
+                42,
+                t0 + std::time::Duration::from_millis(SCM_PID_CACHE_TTL_MS + 1)
+            ),
+            "entry expires after the TTL"
+        );
+        assert!(
+            !cache.is_fresh(43, t0 + std::time::Duration::from_millis(1)),
+            "a different server PID invalidates the entry"
+        );
+
+        // Re-recording refreshes the timestamp.
+        let t1 = t0 + std::time::Duration::from_millis(SCM_PID_CACHE_TTL_MS);
+        cache.record(42, t1);
+        assert!(cache.is_fresh(
+            42,
+            t1 + std::time::Duration::from_millis(SCM_PID_CACHE_TTL_MS)
+        ));
+    }
 }

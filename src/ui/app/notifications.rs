@@ -4,37 +4,6 @@ use eframe::egui;
 use rust_i18n::t;
 use std::time::Duration;
 
-/// Launches the elevated search-service install on a worker thread so the UI
-/// keeps repainting while the UAC prompt and the install run. Shared by the
-/// warning-toast button and the settings-page entry.
-pub(crate) fn start_search_service_install(app: &mut ImageViewerApp) {
-    if app.global_search.service_install_in_flight {
-        return;
-    }
-    let Some(service_exe) =
-        crate::infrastructure::windows::search_service_install::service_exe_path()
-    else {
-        app.notifications.error(t!("notifications.search_service_install_failed").to_string());
-        return;
-    };
-    // Never install a debug build: it would overwrite the release service in
-    // Program Files and later upgrades/reinstalls would fight over versions.
-    if crate::infrastructure::windows::search_service_install::is_debug_service_exe(&service_exe) {
-        app.notifications.error(
-            t!("notifications.search_service_debug_blocked").to_string(),
-        );
-        return;
-    }
-    let (tx, rx) = std::sync::mpsc::channel();
-    app.global_search.service_install_in_flight = true;
-    app.global_search.service_install_rx = Some(rx);
-    std::thread::spawn(move || {
-        let result = crate::infrastructure::windows::search_service_install::
-            install_search_service_blocking(&service_exe);
-        let _ = tx.send(result);
-    });
-}
-
 fn truncate_end(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
         return text.to_string();
@@ -669,7 +638,7 @@ pub fn render_notifications(app: &mut ImageViewerApp, ctx: &egui::Context) {
         }
 
         if install_requested {
-            start_search_service_install(app);
+            crate::app::operations::search_service::start_search_service_install(app);
         }
     }
 

@@ -391,16 +391,18 @@ impl StartupPreferences {
         // setups have no installer generation — always track (the notice stays
         // silent on its own: completed indexes resolve to CacheReused, and an
         // offline service shows the dedicated warning instead).
+        let completed_generation_pref =
+            crate::app::initial_indexing_notice::INITIAL_INDEXING_COMPLETED_GENERATION_PREF;
         let initial_indexing_notice_generation =
             match crate::infrastructure::windows::read_installer_installation_generation() {
-                Some(generation)
-                    if prefs.get("initial_indexing_completed_generation")
-                        == Some(&generation) =>
-                {
+                Some(generation) if prefs.get(completed_generation_pref) == Some(&generation) => {
                     None
                 }
                 Some(generation) => Some(generation),
-                None => Some("portable".to_string()),
+                None => Some(
+                    crate::app::initial_indexing_notice::PORTABLE_INSTALLATION_GENERATION
+                        .to_string(),
+                ),
             };
         let saved_tab_session = prefs
             .get("tab_session")

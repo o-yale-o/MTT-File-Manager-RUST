@@ -31,8 +31,8 @@
     3. 若旧服务正在运行，先停止并等待其真正 Stopped（服务 exe 运行中被锁定，
        不停就原地覆盖会失败），最多等 30 秒；
     4. 执行 mtt-search-service.exe install 原地注册服务（服务名
-       MTTFileManagerSearch，自动启动），并把索引数据目录设置为
-       本目录下的 data\ 子文件夹（机器级环境变量 MTT_SEARCH_DATA_DIR）；
+       MTTFileManagerSearch，自动启动）；索引数据目录 = 服务 exe 同目录
+       的 data\ 子文件夹（跟随服务目录，见服务端 index_db/mod.rs）；
        【重要】install 会清空该数据目录下的全部旧索引
        （含 search_index.db 和各盘快照），装完后索引在后台自动重建，
        重建期间全局搜索等索引相关功能暂不可用，文件管理本身不受影响；
@@ -46,7 +46,8 @@
 
   服务升级步骤（用本脚本覆盖新版）：
     1. cargo build --release -p mtt-search-service   （或拿到新版 release exe）
-    2. 右键"使用 PowerShell 运行"本脚本（会自动停服务→原地覆盖→重启）
+    2. 右键"使用 PowerShell 运行"本脚本（会自动：停服务 → sc delete 旧注册
+       → 原地 install 重建 → 启动；exe 被锁定时覆盖会失败，所以先停）
        或：powershell -ExecutionPolicy Bypass -File .\Install-mtt-search-service.ps1
 
 .HOW TO RUN（怎么执行）:
@@ -66,13 +67,20 @@
   卸载服务：使用同目录的 Uninstall-mtt-search-service.ps1（自动停服务→卸载→验证），
   或管理员 PowerShell 手动执行
     & "<本目录>\mtt-search-service.exe" uninstall
-  （卸载后索引数据仍留在 C:\ProgramData\MTT-File-Manager\，可手动删除）
+  （卸载后索引数据保留在服务 exe 同目录的 data\ 子文件夹，可手动删除）
 #>
 param(
     [string]$ExePath = ""
 )
 
 $ErrorActionPreference = "Stop"
+
+# R17：本脚本与 src/infrastructure/windows/search_service_install.rs 中
+# 内嵌的 PowerShell 载荷是同一流程的两份实现（内嵌是为了让主程序侧的
+# UAC 运行绕过 ExecutionPolicy）；改动安装流程时请两处同步。
+# R18：索引数据目录规则（服务 exe 同目录 data\）的定义在服务端
+# crates/mtt-search-service/src/index_db/mod.rs；Uninstall 脚本引用同一
+# 规则；installer/setup.iss 为安装包硬编码了 ProgramData 路径（旧布局）。
 
 # ---- 1. 自动提权（若当前不是管理员，用 UAC 重新启动自己）----
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
@@ -114,6 +122,8 @@ if (-not (Test-Path $ExePath)) {
     exit 1
 }
 # 只允许安装 release 版：debug 版会被安全策略拒绝，且会覆盖正式版服务
+# （R19：与 src/infrastructure/windows/search_service_install.rs 的
+# is_debug_service_exe 守卫同源，两处保持一致）
 if (($ExePath -replace '/', '\').ToLower().Contains("\target\debug\")) {
     Write-Host "[错误] 检测到 debug 版服务 exe（target\debug），已停止安装。" -ForegroundColor Red
     Write-Host "请先执行 cargo build --release -p mtt-search-service，再用本脚本安装 release 版。"

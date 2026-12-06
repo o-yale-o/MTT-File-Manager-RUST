@@ -1,6 +1,7 @@
 use crate::app::folder_size_state::{FolderContentSummary, FolderSizeMessage, FolderSizeRequest};
 use crate::infrastructure::app_state_db::AppStateDb;
 use crate::infrastructure::disk_cache::ThumbnailDiskCache;
+use crate::infrastructure::ipc_error;
 use eframe::egui;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -58,22 +59,6 @@ fn should_skip_exists_guard(path: &std::path::Path) -> bool {
         || crate::infrastructure::io_priority::is_network_or_virtual(path)
 }
 
-fn is_retryable_folder_size_service_error(message: &str) -> bool {
-    let lower = message.to_ascii_lowercase();
-    lower.contains("sizes not loaded")
-        || lower.contains("volume not ready")
-        || lower.contains("volume not indexed")
-        || lower.contains("index refresh pending")
-        || lower.contains("live path validation failed")
-        || lower.contains("all pipe instances are busy")
-        || lower.contains("no process is on the other end of the pipe")
-        || lower.contains("pipe closed during read")
-        || lower.contains("search service timeout")
-        || lower.contains("peeknamedpipe failed")
-        || lower.contains("readfile failed")
-        || lower.contains("writefile failed")
-}
-
 fn query_ntfs_folder_size_with_retry(
     folder_path: &std::path::Path,
     cancel: &Arc<AtomicBool>,
@@ -100,7 +85,8 @@ fn query_ntfs_folder_size_with_retry(
                 return Ok(result);
             }
             Err(error) => {
-                let retryable = is_retryable_folder_size_service_error(&error);
+                let retryable =
+                    ipc_error::is_retryable_folder_size_service_error(ipc_error::classify(&error));
                 last_error = error;
                 if !retryable || attempt + 1 >= NTFS_FOLDER_SIZE_SERVICE_RETRY_ATTEMPTS {
                     break;
@@ -135,8 +121,7 @@ fn is_cloud_sync_folder_size_service_lookup_error(
         return false;
     }
 
-    let lower = message.to_ascii_lowercase();
-    lower.contains("path not found in index") || lower.contains("invalid path")
+    ipc_error::is_path_invalid(ipc_error::classify(message))
 }
 
 fn query_cloud_sync_folder_size_with_timeout(
@@ -955,11 +940,12 @@ mod tests {
 
     #[test]
     fn permanent_access_denied_is_not_retried() {
-        assert!(!super::is_retryable_folder_size_service_error(
-            "Access denied"
+        use crate::infrastructure::ipc_error;
+        assert!(!ipc_error::is_retryable_folder_size_service_error(
+            ipc_error::classify("Access denied")
         ));
-        assert!(super::is_retryable_folder_size_service_error(
-            "Live path validation failed"
+        assert!(ipc_error::is_retryable_folder_size_service_error(
+            ipc_error::classify("Live path validation failed")
         ));
     }
 

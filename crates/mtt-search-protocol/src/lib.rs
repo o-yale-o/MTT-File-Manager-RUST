@@ -2,14 +2,37 @@ use serde::{Deserialize, Serialize};
 
 mod disk_analysis;
 mod drive_health;
+pub mod error_codes;
+#[cfg(test)]
+mod format_lock;
 pub mod name_query;
 mod pipe_access;
 pub use disk_analysis::*;
 pub use drive_health::*;
 pub use pipe_access::PIPE_CLIENT_ACCESS;
+mod volume_status;
+pub use volume_status::{
+    PHASE_CATCHING_UP, PHASE_FILESYSTEM_REFRESH, PHASE_FILESYSTEM_SCAN, PHASE_LOADING_CACHE,
+    PHASE_LOADING_SIZES, PHASE_PERSISTING_SQLITE, PHASE_QUERY_JOURNAL, PHASE_SCANNING_MFT,
+    PHASE_STARTING, STATE_ERROR, STATE_NOT_STARTED, STATE_READY, STATE_REDACTED, STATE_SCANNING,
+};
 
 /// Named pipe path for IPC between the search service and the file manager app.
 pub const PIPE_NAME: &str = r"\\.\pipe\MTTFileManagerSearch";
+
+/// Windows service name of the search service.
+///
+/// Production points: `src/infrastructure/global_search.rs:656`,
+/// `crates/mtt-search-service/src/service_control.rs:14`,
+/// `installer/setup.iss`.
+pub const SERVICE_NAME: &str = "MTTFileManagerSearch";
+
+/// File name (basename) of the search service executable; the app verifies
+/// the identity of the pipe server against it.
+///
+/// Production points: `src/infrastructure/global_search.rs:508,511,559,562`,
+/// `src/infrastructure/windows/search_service_install.rs:23-24`.
+pub const SERVICE_EXE_NAME: &str = "mtt-search-service.exe";
 
 /// Maximum accepted query text length (bytes). Anything longer is likely
 /// malformed or a deliberate abuse attempt, so we reject it early.
@@ -183,11 +206,46 @@ pub struct IndexStatusInfo {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct VolumeStatus {
     pub drive_letter: char,
-    /// "scanning", "ready", "error"
+    /// Indexing state of the volume. Exactly five values are produced on the
+    /// wire (string constants in `volume_status.rs`):
+    /// - `"scanning"` — index is being built or refreshed;
+    /// - `"ready"` — index is loaded and serving queries;
+    /// - `"error"` — indexing failed, volume not served;
+    /// - `"not_started"` — the service has no index for this volume yet
+    ///   (service: `crates/mtt-search-service/src/ipc_server/handler.rs:930,946`);
+    /// - `"redacted"` — volume row is withheld from a client without access
+    ///   (service: `crates/mtt-search-service/src/ipc_server/handler.rs:891,893,907,909`).
     pub state: String,
     /// Number of records currently present in the volume index. This is kept
     /// separate from the progress of the current indexing phase.
     pub files_indexed: u64,
+    /// One of the eight `PHASE_*` constants (see `volume_status.rs` for the
+    /// service production points and meaning of each):
+    /// - `"starting"` — volume just started indexing
+    ///   (`crates/mtt-search-service/src/indexing_progress.rs:17`);
+    /// - `"loading_cache"` — SQLite cache is loaded back into memory
+    ///   (`crates/mtt-search-service/src/volume_indexers/usn.rs:176,189`);
+    /// - `"catching_up"` — USN journal is replayed to catch up with the
+    ///   current state (`crates/mtt-search-service/src/volume_indexers/usn.rs:250,306`);
+    /// - `"scanning_mft"` — full MFT scan from scratch
+    ///   (`crates/mtt-search-service/src/volume_indexers/usn/full_scan.rs`);
+    /// - `"persisting_sqlite"` — index is persisted to the SQLite cache
+    ///   (`crates/mtt-search-service/src/volume_indexers/usn/full_scan.rs:171,180`);
+    /// - `"loading_sizes"` — file sizes are loaded in the background
+    ///   (`crates/mtt-search-service/src/volume_indexers/usn/size_refresh.rs:72`);
+    /// - `"filesystem_scan"` — full directory walk of a non-USN volume
+    ///   (`crates/mtt-search-service/src/volume_indexers/non_usn.rs:168`);
+    /// - `"filesystem_refresh"` — incremental walk refreshing a non-USN
+    ///   index (`crates/mtt-search-service/src/volume_indexers/non_usn.rs:166`);
+    /// - `"query_journal"` — transient value reported for the brief moment
+    ///   between a failed USN journal query and the filesystem fallback
+    ///   taking over
+    ///   (`crates/mtt-search-service/src/volume_indexers/usn.rs:68`).
+    ///   Volumes without a live progress entry report their state name as
+    ///   the phase (`not_started`/`scanning`/`ready`/`error`); redacted rows
+    ///   report `"redacted"`. When a volume handle is removed mid-full-scan
+    ///   the phase may transiently stay `"scanning_mft"` under `"error"`
+    ///   (`crates/mtt-search-service/src/ipc_server/handler.rs:945-950`).
     pub phase: String,
     pub phase_progress: Option<u64>,
     pub phase_total: Option<u64>,
@@ -234,6 +292,12 @@ pub fn decode_message<T: for<'de> Deserialize<'de>>(data: &[u8]) -> Result<T, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn service_identity_constants_match_literals() {
+        assert_eq!(SERVICE_NAME, "MTTFileManagerSearch");
+        assert_eq!(SERVICE_EXE_NAME, "mtt-search-service.exe");
+    }
 
     #[test]
     fn test_roundtrip_request() {

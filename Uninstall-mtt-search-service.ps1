@@ -8,15 +8,17 @@
   脚本会：
     1. 自动请求管理员权限（弹一次 UAC）；
     2. 停止运行中的服务并等待其真正 Stopped（最多 30 秒）；
-       若 30 秒仍未停止（极少数卡死情况），强制结束服务进程后再继续；
-    3. 优先用服务自带命令卸载：
-         & "C:\Program Files\MTT File Manager\mtt-search-service.exe" uninstall
-       若失败则兜底 sc.exe delete MTTFileManagerSearch；
+       若 30 秒仍未停止（极少数卡死情况），按服务注册路径（PathName，
+       旧布局回退 Program Files 路径）强制结束服务进程后再继续；
+    3. 卸载：Program Files 旧安装优先用服务自带 uninstall；便携布局
+       （原地注册）用 sc.exe delete——与服务自带 uninstall 等价
+       （stop → delete），对任何注册路径都有效；
     4. 验证服务已从 SCM 消失；
        若遇到"标记为删除"（1072），提示重启一次电脑即可（不用重装系统——
        现代服务卸载失败基本只有这一种形态，重启后 SCM 清理完毕即可重新安装）；
-    5. 默认【保留】索引数据 C:\ProgramData\MTT-File-Manager\
-       （下次重装虽然 install 会清空重建，但保留文件便于排查）；
+    5. 默认【保留】索引数据：便携布局 = 服务 exe 同目录的 data\
+       （旧安装回退 C:\ProgramData\MTT-File-Manager\，下次重装虽然
+       install 会清空重建，但保留文件便于排查）；
        加 -PurgeData 参数才会在卸载成功后删除全部索引数据。
 
 .HOW TO RUN（怎么执行）:
@@ -24,7 +26,8 @@
   方法二：管理员 PowerShell 执行：
           powershell -ExecutionPolicy Bypass -File .\Uninstall-mtt-search-service.ps1
   可选参数：
-    -PurgeData   卸载成功后一并删除 C:\ProgramData\MTT-File-Manager\ 索引数据
+    -PurgeData   卸载成功后一并删除索引数据目录（便携布局为服务 exe
+                 同目录的 data\，旧安装为 C:\ProgramData\MTT-File-Manager\）
 
 .EXAMPLE
   .\Uninstall-mtt-search-service.ps1
@@ -59,6 +62,15 @@ if (-not $svc) {
     exit 0
 }
 
+# 提前取服务 exe 路径：第 5 步 -PurgeData 定位数据目录依赖它；
+# sc delete 之后 Win32_Service 里查不到，所以必须在删除前获取。
+$cimSvc = Get-CimInstance Win32_Service -Filter "Name='MTTFileManagerSearch'" -ErrorAction SilentlyContinue
+$svcPath = if ($cimSvc -and $cimSvc.PathName) {
+    ($cimSvc.PathName -replace '^"', '' -replace '"$', '')
+} else {
+    $null
+}
+
 if ($svc.Status -ne "Stopped") {
     Write-Host "[1/4] 停止运行中的服务 ..."
     Stop-Service -Name $serviceName -Force -ErrorAction SilentlyContinue
@@ -66,10 +78,17 @@ if ($svc.Status -ne "Stopped") {
         $svc.WaitForStatus("Stopped", "00:00:30")
     } catch {
         Write-Host "    服务 30 秒未停止，尝试强制结束服务进程 ..."
-        $exe = Join-Path $env:ProgramFiles "MTT File Manager\mtt-search-service.exe"
-        Get-Process mtt-search-service -ErrorAction SilentlyContinue |
-            Where-Object { $_.Path -eq $exe } |
-            Stop-Process -Force -ErrorAction SilentlyContinue
+        if ($svcPath) {
+            Get-Process mtt-search-service -ErrorAction SilentlyContinue |
+                Where-Object { $_.Path -eq $svcPath } |
+                Stop-Process -Force -ErrorAction SilentlyContinue
+        } else {
+            # PathName 不可用时回退：旧安装（Program Files）布局路径。
+            $exe = Join-Path $env:ProgramFiles "MTT File Manager\mtt-search-service.exe"
+            Get-Process mtt-search-service -ErrorAction SilentlyContinue |
+                Where-Object { $_.Path -eq $exe } |
+                Stop-Process -Force -ErrorAction SilentlyContinue
+        }
         try { $svc.WaitForStatus("Stopped", "00:00:15") } catch { }
     }
 } else {
@@ -77,12 +96,14 @@ if ($svc.Status -ne "Stopped") {
 }
 
 # ---- 3. 卸载（优先服务自带命令，兜底 sc delete）----
+# 便携布局（原地注册）没有 Program Files 副本：直接用 sc.exe delete，
+# 与服务自带 uninstall 等价（stop → delete）。
 Write-Host "[2/4] 卸载服务 ..."
 $installedExe = Join-Path $env:ProgramFiles "MTT File Manager\mtt-search-service.exe"
 if (Test-Path $installedExe) {
     & $installedExe uninstall
 } else {
-    # Program Files 里的服务程序不存在（开发模式原地注册 / 已手动删除）：
+    # Program Files 里的服务程序不存在（便携原地注册 / 已手动删除）：
     # sc.exe delete 对任何注册路径都有效。
     Write-Host "    未找到 Program Files 里的服务程序，直接用 sc.exe delete ..."
     sc.exe delete $serviceName | Out-Null
@@ -110,12 +131,17 @@ if ($query -match "标记为删除|MARKED_FOR_DELETE|marked for deletion") {
 
 # ---- 5. 可选：清理索引数据 ----
 # 便携布局：数据目录 = 服务 exe 同目录的 data\；老安装 = C:\ProgramData\MTT-File-Manager。
-$svcPath = (Get-CimInstance Win32_Service -Filter "Name='MTTFileManagerSearch'" -ErrorAction SilentlyContinue).PathName
+# R18：数据目录规则的定义在服务端 crates/mtt-search-service/src/index_db/mod.rs；
+# Install 脚本引用同一规则；installer/setup.iss 为安装包硬编码了
+# ProgramData 路径（旧布局）。
+# $svcPath 已在第 2 步提前取得（delete 之后 Win32_Service 查不到）。
 $dataDir = $null
 if ($svcPath) {
-    $exePath = ($svcPath -replace '^"', '' -replace '"$', '')
-    $dataDir = Join-Path (Split-Path -Parent $exePath) "data"
+    $dataDir = Join-Path (Split-Path -Parent $svcPath) "data"
     if (-not (Test-Path $dataDir)) {
+        # exe 目录下没有 data\（如 Program Files 旧布局）：置空后探旧布局回退，
+        # 否则会打印"保留在 <不存在的目录>"。
+        $dataDir = $null
         $legacy = Join-Path $env:ProgramData "MTT-File-Manager"
         if (Test-Path $legacy) { $dataDir = $legacy }
     }

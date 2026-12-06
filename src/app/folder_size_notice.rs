@@ -82,20 +82,14 @@ impl FolderSizeNotice {
 }
 
 fn is_full_scan(volume: &VolumeStatus) -> bool {
-    volume.state == "scanning"
-        && matches!(volume.phase.as_str(), "scanning_mft" | "filesystem_scan")
+    volume.is_full_scan()
 }
 
 /// The index is loading or refreshing sizes, so folder sizes are not served
 /// yet. File system walks of non-USN volumes are not included: their folder
 /// sizes are computed by the app.
 pub(crate) fn is_preparing(volume: &VolumeStatus) -> bool {
-    let index_starting = volume.state == "scanning"
-        && matches!(
-            volume.phase.as_str(),
-            "starting" | "loading_cache" | "catching_up" | "loading_sizes"
-        );
-    index_starting || volume.sizes_loading || volume.access_scope_progress.is_some()
+    volume.is_preparing_folder_sizes()
 }
 
 pub(crate) fn access_percent(volumes: &[VolumeStatus]) -> Option<u8> {

@@ -596,9 +596,7 @@ fn queue_load_more(app: &mut ImageViewerApp, next_offset: u32, next_limit: u32) 
             limit: next_limit,
         },
     ) {
-        app.global_search.loading = false;
-        app.global_search.in_flight_query = None;
-        app.global_search.in_flight_started_at = None;
+        app.global_search.clear_in_flight();
         log::error!("[GLOBAL-SEARCH] Failed to queue load-more request: {}", e);
     }
 }

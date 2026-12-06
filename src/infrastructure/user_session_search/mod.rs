@@ -9,9 +9,12 @@
 
 mod db;
 mod discovery;
+mod path_key;
 mod scanner;
 mod trigram;
 mod watcher_retry;
+
+pub(crate) use path_key::{append_unique_by, normalize_path_key_with, presets};
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;

@@ -1,6 +1,9 @@
 //! Processes responses from the global search worker.
 
+use crate::app::operations::global_search::poll_intervals;
 use crate::app::state::ImageViewerApp;
+use crate::infrastructure::ipc_error;
+use crate::infrastructure::user_session_search::append_unique_by;
 use crate::workers::global_search_worker::GlobalSearchResponse;
 use crate::workers::tagged_results_worker::{normalize_search_path_key, TaggedResultsResponse};
 use eframe::egui;
@@ -75,9 +78,7 @@ impl ImageViewerApp {
                             continue;
                         }
 
-                        self.global_search.loading = false;
-                        self.global_search.in_flight_query = None;
-                        self.global_search.in_flight_started_at = None;
+                        self.global_search.clear_in_flight();
                         self.global_search.requested_offset = offset;
                         self.global_search.requested_limit = limit;
                         self.global_search.has_more_results = has_more;
@@ -99,32 +100,19 @@ impl ImageViewerApp {
                     volumes,
                 } => {
                     let now = Instant::now();
-                    let progress_changed = total_indexed != self.global_search.total_indexed
-                        || indexing_in_progress != self.global_search.indexing_in_progress
-                        || status_volumes_changed(&self.global_search.status_volumes, &volumes);
 
                     self.global_search.available = available;
-                    self.global_search.service_missing_since = if available {
-                        None
-                    } else {
-                        self.global_search.service_missing_since.or(Some(now))
-                    };
+                    self.global_search.service_missing.observe(available, now);
                     self.global_search.total_indexed = total_indexed;
                     self.global_search.session_total_indexed = session_total_indexed;
                     self.global_search.indexing_in_progress = indexing_in_progress;
                     self.global_search.status_volumes = volumes;
-                    self.global_search.last_status_received_at = now;
-                    if progress_changed {
-                        self.global_search.last_progress_advance_at = now;
-                    }
                     self.update_initial_indexing_notice();
                     self.update_folder_size_notice();
                 }
                 GlobalSearchResponse::Error { query, message } => {
                     if query == self.global_search.query {
-                        self.global_search.loading = false;
-                        self.global_search.in_flight_query = None;
-                        self.global_search.in_flight_started_at = None;
+                        self.global_search.clear_in_flight();
                         self.global_search.has_more_results = false;
                         self.global_search.total_matches = None;
                     }
@@ -132,9 +120,9 @@ impl ImageViewerApp {
 
                     // Service IPC can be temporarily unstable after app/service restart.
                     // Trigger an expedited status check to recover UI state quickly.
-                    if is_connectivity_error(&message)
+                    if ipc_error::is_connectivity_error(ipc_error::classify(&message))
                         && self.global_search.last_check.elapsed()
-                            > std::time::Duration::from_secs(1)
+                            > poll_intervals::CONNECTIVITY_RECHECK_MIN_GAP
                     {
                         self.global_search.last_check = std::time::Instant::now();
                         let _ = self.global_search.sender.send(
@@ -160,12 +148,11 @@ impl ImageViewerApp {
         drain_tooltip_responses(self);
 
         if self.global_search.active && schedule_visual_poll {
-            self.ui_ctx
-                .request_repaint_after(if self.global_search.indexing_in_progress {
-                    Duration::from_millis(200)
-                } else {
-                    Duration::from_millis(500)
-                });
+            self.keep_status_polling_alive(if self.global_search.indexing_in_progress {
+                poll_intervals::STATUS_VISIBILITY_POLL_ACTIVE
+            } else {
+                poll_intervals::STATUS_VISIBILITY_POLL_IDLE
+            });
             return;
         }
 
@@ -173,9 +160,9 @@ impl ImageViewerApp {
         // that can starve the single-threaded worker when it should be processing
         // search requests.
         let interval = if self.global_search.available {
-            Duration::from_secs(30)
+            poll_intervals::STATUS_AVAILABLE_POLL
         } else {
-            Duration::from_secs(5)
+            poll_intervals::STATUS_UNAVAILABLE_POLL
         };
 
         if self.global_search.last_check.elapsed() > interval {
@@ -198,9 +185,7 @@ impl ImageViewerApp {
             return;
         }
 
-        self.global_search.loading = false;
-        self.global_search.in_flight_query = None;
-        self.global_search.in_flight_started_at = None;
+        self.global_search.clear_in_flight();
         self.global_search.has_more_results = false;
         self.global_search.total_matches = None;
         let _ = self
@@ -215,55 +200,11 @@ impl ImageViewerApp {
     }
 }
 
-fn status_volumes_changed(
-    current: &[mtt_search_protocol::VolumeStatus],
-    next: &[mtt_search_protocol::VolumeStatus],
-) -> bool {
-    if current.len() != next.len() {
-        return true;
-    }
-
-    current.iter().zip(next.iter()).any(|(left, right)| {
-        left.drive_letter != right.drive_letter
-            || left.state != right.state
-            || left.files_indexed != right.files_indexed
-            || left.phase != right.phase
-            || left.phase_progress != right.phase_progress
-            || left.phase_total != right.phase_total
-    })
-}
-
-fn is_connectivity_error(message: &str) -> bool {
-    let m = message.to_ascii_lowercase();
-    m.contains("search service not available")
-        || m.contains("all pipe instances are busy")
-        || m.contains("no process is on the other end of the pipe")
-        || m.contains("pipe closed during read")
-        || m.contains("peeknamedpipe failed")
-        || m.contains("writefile failed")
-        || m.contains("readfile failed")
-        || m.contains("timeout")
-}
-
 fn append_unique_results(
     target: &mut Vec<mtt_search_protocol::SearchResultItem>,
     extra: Vec<mtt_search_protocol::SearchResultItem>,
 ) {
-    if extra.is_empty() {
-        return;
-    }
-
-    let mut seen = std::collections::HashSet::with_capacity((target.len() + extra.len()).min(2048));
-    for item in target.iter() {
-        seen.insert(normalize_search_path_key(&item.full_path));
-    }
-
-    for item in extra {
-        let key = normalize_search_path_key(&item.full_path);
-        if seen.insert(key) {
-            target.push(item);
-        }
-    }
+    append_unique_by(target, extra, None, normalize_search_path_key);
 }
 
 fn drain_tagged_results_responses(app: &mut ImageViewerApp) {

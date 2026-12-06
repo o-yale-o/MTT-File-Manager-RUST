@@ -20,6 +20,7 @@ pub mod global_search;
 pub mod icon_disk_cache;
 pub mod io_priority;
 pub mod io_trace;
+pub(crate) mod ipc_error;
 pub mod media;
 pub mod mpv_thumbnails;
 pub mod ntfs_reader;

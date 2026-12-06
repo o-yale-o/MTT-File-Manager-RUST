@@ -115,9 +115,7 @@ pub fn render_global_search_overlay(app: &mut ImageViewerApp, ctx: &egui::Contex
             "[GLOBAL-SEARCH] Search watchdog released stuck loading state for query='{}'",
             app.global_search.query
         );
-        app.global_search.loading = false;
-        app.global_search.in_flight_query = None;
-        app.global_search.in_flight_started_at = None;
+        app.global_search.clear_in_flight();
         app.global_search.has_more_results = false;
         app.global_search.total_matches = None;
         let _ = app
@@ -158,9 +156,7 @@ pub fn render_global_search_overlay(app: &mut ImageViewerApp, ctx: &egui::Contex
                 limit: app.global_search.requested_limit,
             },
         ) {
-            app.global_search.loading = false;
-            app.global_search.in_flight_query = None;
-            app.global_search.in_flight_started_at = None;
+            app.global_search.clear_in_flight();
             log::error!("[GLOBAL-SEARCH] Failed to queue search request: {}", e);
         }
 

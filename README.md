@@ -282,7 +282,7 @@ flowchart TD
         DH["Drive health (SMART)"]
         ST["Staleness check · USN monitoring<br/>warm index · status polling"]
         NOTI["Notification toasts<br/>indexing progress · service warnings"]
-        INST["Install / Update entry<br/>settings button · warning-toast button<br/>(UAC → copy to Program Files)"]
+        INST["Install / Update entry<br/>settings button · warning-toast button<br/>(UAC → register in place, no Program Files copy)"]
     end
 
     subgraph SVC["mtt-search-service.exe (Windows Service, LocalSystem, auto-start)"]
@@ -314,7 +314,7 @@ flowchart TD
     LCM --> IDX
     DB --- DATA
     SVC --- INSTALL
-    INST -->|"elevated: stop → copy →<br/>install → start"| INSTALL
+    INST -->|"elevated: stop → sc delete →<br/>install in place → start"| INSTALL
     INST -.->|"index rebuilt<br/>per volume, resumable"| DATA
     NOTI -.->|"shows live progress<br/>(per-volume % · animated dots)"| GS
 ```
@@ -377,7 +377,8 @@ Deployment notes（部署注意事项备忘）:
   the service (`sc stop MTTFileManagerSearch`) before rebuilding the service
   crate.
 - **Uninstall** — `Uninstall-mtt-search-service.ps1` (add `-PurgeData` to also
-  delete `data\` and clear `MTT_SEARCH_DATA_DIR`).
+  delete the `data\` folder next to the service executable; legacy installs
+  fall back to `C:\ProgramData\MTT-File-Manager`).
 
 ## Technologies
 

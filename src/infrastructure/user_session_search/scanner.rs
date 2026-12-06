@@ -243,14 +243,10 @@ fn upsert_path(volume: &mut IndexedVolume, path: &Path) {
 }
 
 pub(super) fn normalize_path_key(path: &Path) -> String {
-    let lower = path.to_string_lossy().to_ascii_lowercase();
-    let stripped = lower.strip_prefix(r"\\?\").unwrap_or(&lower);
-
-    if stripped.len() > 3 {
-        stripped.trim_end_matches('\\').to_string()
-    } else {
-        stripped.to_string()
-    }
+    super::normalize_path_key_with(
+        path.to_string_lossy().as_ref(),
+        super::presets::ASCII_BACKSLASH_TRIM,
+    )
 }
 
 #[cfg(test)]

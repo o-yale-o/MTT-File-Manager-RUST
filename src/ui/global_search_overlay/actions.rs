@@ -37,14 +37,10 @@ pub(super) fn filtered_position(filtered_indices: &[usize], source_idx: usize) -
 }
 
 pub(super) fn normalize_path_for_compare(path: &str) -> String {
-    let lower = path.to_lowercase();
-    let stripped = lower.strip_prefix(r"\\?\").unwrap_or(&lower);
-
-    if stripped.len() > 3 {
-        stripped.trim_end_matches('\\').to_string()
-    } else {
-        stripped.to_string()
-    }
+    crate::infrastructure::user_session_search::normalize_path_key_with(
+        path,
+        crate::infrastructure::user_session_search::presets::UNICODE_BACKSLASH_TRIM,
+    )
 }
 
 pub(crate) fn activate_search_result(app: &mut ImageViewerApp, full_path: &str, is_dir: bool) {

@@ -3,12 +3,14 @@
 //! Portable users copy `mtt-file-manager.exe` + `mtt-search-service.exe`
 //! onto any machine. Installing a Windows service always requires one UAC
 //! elevation; the service `install` command additionally refuses insecure
-//! install paths (build folders, user profiles), so the elevated step copies
-//! the service executable into `%ProgramFiles%\MTT-File-Manager` first and
-//! registers THAT copy with the SCM (auto-start, LocalSystem).
+//! install paths (build folders, user profiles), so the elevated step
+//! registers the portable folder's service executable **in place** with the
+//! SCM (auto-start, LocalSystem) — no Program Files copy is involved.
 //!
 //! Blocking: call only from a worker thread. UAC may take arbitrarily long.
 
+// Service identity comes from the protocol crate (single source of truth).
+use mtt_search_protocol::{SERVICE_EXE_NAME, SERVICE_NAME};
 use std::path::{Path, PathBuf};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{ERROR_CANCELLED, WAIT_OBJECT_0};
@@ -19,9 +21,6 @@ use windows::Win32::UI::Shell::{
     ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
-
-const SERVICE_EXE_NAME: &str = "mtt-search-service.exe";
-const SERVICE_NAME: &str = "MTTFileManagerSearch";
 
 /// The service executable shipped next to the file manager executable.
 pub fn service_exe_path() -> Option<PathBuf> {
@@ -34,6 +33,9 @@ pub fn service_exe_path() -> Option<PathBuf> {
 /// Dev-machine guard: the exe is a debug build picked straight from a cargo
 /// `target\debug` directory. Installing it would overwrite a release service.
 /// Portable copies on other machines never live under `target\`.
+///
+/// R19: `Install-mtt-search-service.ps1` repeats this check
+/// (the `Contains('\target\debug\')` guard block, ≈ :127-132 of the script).
 pub fn is_debug_service_exe(path: &Path) -> bool {
     let lowered = path.to_string_lossy().replace('/', "\\").to_lowercase();
     lowered.contains("\\target\\debug\\")
@@ -50,6 +52,11 @@ pub fn is_debug_service_exe(path: &Path) -> bool {
 /// The payload keeps every value in single-quoted PowerShell literals and is
 /// later wrapped in escaped double quotes for the Windows command line; the
 /// transcript log under %TEMP% records what the elevated run actually did.
+///
+/// R17: `Install-mtt-search-service.ps1` is the standalone twin of this
+/// embedded payload (same flow, two implementations). The embedded copy
+/// exists so the app-side elevated run bypasses ExecutionPolicy; keep both
+/// in sync when changing the install flow.
 fn elevated_command(service_exe: &Path) -> String {
     // Single-quoted PowerShell literals; double any embedded quote.
     let source = quote_ps(&service_exe.display().to_string());
@@ -79,7 +86,7 @@ fn elevated_command(service_exe: &Path) -> String {
                  Stop-Service $s -Force; \
                  $s.WaitForStatus('Stopped','00:00:30'); \
              }}; \
-             'service executable staged' | Add-Content $log; \
+             'service executable located' | Add-Content $log; \
              $ErrorActionPreference='Continue'; \
              $null=sc.exe delete {SERVICE_NAME} 2>&1; \
              & $dst install 2>&1 | Add-Content $log; \
@@ -220,11 +227,11 @@ mod tests {
         // PS 5.1 turns native stderr lines (2>&1) into terminating errors
         // while EAP=Stop; native install/start calls must run under 'Continue'
         // and 'Stop' must be restored only after they finished.
-        let staged_pos = command.find("service executable staged").unwrap();
+        let located_pos = command.find("service executable located").unwrap();
         let continue_pos = command.find("$ErrorActionPreference='Continue'").unwrap();
         let stop_pos = command.rfind("$ErrorActionPreference='Stop'; ").unwrap();
         let finished_pos = command.find("'install finished'").unwrap();
-        assert!(staged_pos < continue_pos && continue_pos < stop_pos && stop_pos < finished_pos);
+        assert!(located_pos < continue_pos && continue_pos < stop_pos && stop_pos < finished_pos);
     }
 
     #[test]

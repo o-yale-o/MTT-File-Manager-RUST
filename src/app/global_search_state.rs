@@ -2,9 +2,9 @@ use eframe::egui;
 use lru::LruCache;
 use std::collections::HashSet;
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
-use std::sync::Arc;
 use std::time::Instant;
 
 const MAX_SORT_METADATA_IN_FLIGHT: usize = 32;
@@ -150,22 +150,16 @@ pub struct GlobalSearchState {
     pub requested_limit: u32,
     pub has_more_results: bool,
     pub available: bool,
-    /// Set while the service has been observed unavailable; `None` before the
-    /// first status response or whenever the service answers again. Used to
-    /// distinguish "indexing" from "the service is simply not running".
-    pub service_missing_since: Option<Instant>,
+    /// Tracks the "service not running" warning state machine: when the
+    /// service stopped answering (grace window) and whether the warning
+    /// toast is currently on screen.
+    pub service_missing: ServiceMissingNotice,
     /// Elevated service install (toast button) is running; blocks re-clicks.
     pub service_install_in_flight: bool,
     /// Result channel of the elevated install, fed by the worker thread and
     /// drained by the notification UI once per frame.
-    pub service_install_rx:
-        Option<std::sync::mpsc::Receiver<Result<(), String>>>,
-    /// The "service not running" warning toast is on screen; clear it as soon
-    /// as the service answers again.
-    pub service_missing_warning_active: bool,
+    pub service_install_rx: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     pub last_check: Instant,
-    pub last_status_received_at: Instant,
-    pub last_progress_advance_at: Instant,
     pub total_indexed: u64,
     pub session_total_indexed: u64,
     pub total_matches: Option<u64>,
@@ -243,7 +237,201 @@ pub struct GlobalSearchState {
 #[cfg(test)]
 mod tag_cache_tests;
 
+#[cfg(test)]
+mod service_missing_tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// Offline for less than the grace window must not warn.
+    #[test]
+    fn offline_below_grace_does_not_warn() {
+        let mut notice = ServiceMissingNotice::default();
+        let t0 = Instant::now();
+        notice.observe(false, t0);
+        assert!(notice.warning_event.is_none());
+        notice.observe(false, t0 + SERVICE_MISSING_GRACE - Duration::from_millis(1));
+        assert!(notice.warning_event.is_none());
+        assert!(!notice.warning_active);
+    }
+
+    /// Crossing the grace window re-emits WarningShown on every offline
+    /// frame (level-triggered, matching the historic re-publishing); the
+    /// flag is only raised by the notice driver (simulated here).
+    #[test]
+    fn grace_elapsed_reemits_each_offline_frame() {
+        let mut notice = ServiceMissingNotice::default();
+        let t0 = Instant::now();
+        notice.observe(false, t0);
+        notice.observe(false, t0 + SERVICE_MISSING_GRACE);
+        assert!(matches!(
+            notice.warning_event,
+            Some(ServiceMissingEvent::WarningShown)
+        ));
+        notice.warning_event = None;
+        notice.warning_active = true; // driver acknowledged the toast
+
+        // Level-triggered: every offline frame past the grace window
+        // re-emits WarningShown, so a manually dismissed toast reappears
+        // (historic behavior).
+        notice.observe(false, t0 + SERVICE_MISSING_GRACE + Duration::from_secs(30));
+        assert!(matches!(
+            notice.warning_event,
+            Some(ServiceMissingEvent::WarningShown)
+        ));
+        notice.warning_event = None;
+    }
+
+    /// Recovery while the warning is up produces WarningCleared exactly
+    /// once; the driver clears `warning_active`.
+    #[test]
+    fn recovery_clears_warning_once() {
+        let mut notice = ServiceMissingNotice::default();
+        let t0 = Instant::now();
+        notice.observe(false, t0);
+        notice.observe(false, t0 + SERVICE_MISSING_GRACE);
+        notice.warning_active = true;
+        notice.warning_event = None;
+
+        notice.observe(true, t0 + SERVICE_MISSING_GRACE + Duration::from_secs(1));
+        assert!(matches!(
+            notice.warning_event,
+            Some(ServiceMissingEvent::WarningCleared)
+        ));
+        notice.warning_event = None;
+        notice.warning_active = false;
+
+        // Further online observations produce nothing.
+        notice.observe(true, t0 + SERVICE_MISSING_GRACE + Duration::from_secs(2));
+        assert!(notice.warning_event.is_none());
+        assert!(notice.since.is_none());
+    }
+
+    /// A fresh outage after recovery restarts the grace window from zero.
+    #[test]
+    fn new_outage_restarts_grace_window() {
+        let mut notice = ServiceMissingNotice::default();
+        let t0 = Instant::now();
+        notice.observe(false, t0);
+        notice.observe(false, t0 + SERVICE_MISSING_GRACE);
+        notice.warning_active = true;
+        notice.warning_event = None;
+        notice.observe(true, t0 + SERVICE_MISSING_GRACE + Duration::from_secs(1));
+        notice.warning_event = None;
+        notice.warning_active = false;
+
+        // New outage: grace restarts, no immediate warning.
+        let t1 = t0 + SERVICE_MISSING_GRACE + Duration::from_secs(2);
+        notice.observe(false, t1);
+        assert!(notice.warning_event.is_none());
+        notice.observe(false, t1 + SERVICE_MISSING_GRACE);
+        assert!(matches!(
+            notice.warning_event,
+            Some(ServiceMissingEvent::WarningShown)
+        ));
+    }
+
+    /// The first observation ever being "online" must not clear anything
+    /// or emit events (nothing was shown).
+    #[test]
+    fn initial_online_observation_is_quiet() {
+        let mut notice = ServiceMissingNotice::default();
+        notice.observe(true, Instant::now());
+        assert!(notice.warning_event.is_none());
+        assert!(notice.since.is_none());
+    }
+}
+
+/// Grace period before an unavailable service is reported as "not running"
+/// instead of "indexing": a freshly launched service may take a moment to
+/// open its named pipe, and a brand-new install always starts unavailable.
+pub(crate) const SERVICE_MISSING_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Default result page size used when a search session opens or closes.
+pub(crate) const DEFAULT_PAGE_LIMIT: u32 = 500;
+
+/// State machine for the "search service is not running" warning
+/// (refactor group G3, item B3). The grace window and recovery-clear
+/// semantics are byte-for-byte the ones previously hand-rolled across
+/// `global_search_state` / `global_search_events` / `operations::global_search`.
+#[derive(Default)]
+pub struct ServiceMissingNotice {
+    /// Set while the service has been observed unavailable; `None` before
+    /// the first status response or whenever the service answers again.
+    pub(crate) since: Option<Instant>,
+    /// The "service not running" warning toast is on screen; cleared as
+    /// soon as the service answers again.
+    pub(crate) warning_active: bool,
+    /// Transition event produced by the latest `observe` call, consumed by
+    /// the notice driver in `operations::global_search` (which owns the
+    /// notice-active gating).
+    pub(crate) warning_event: Option<ServiceMissingEvent>,
+}
+
+/// Transition events produced by [`ServiceMissingNotice::observe`].
+pub(crate) enum ServiceMissingEvent {
+    /// The grace window elapsed while the service stayed unavailable;
+    /// show (re-publish) the warning toast. Level-triggered: emitted on
+    /// every offline status frame past the grace window.
+    WarningShown,
+    /// The service answered again while the warning was on screen;
+    /// dismiss it.
+    WarningCleared,
+}
+
+impl ServiceMissingNotice {
+    /// Feed one status observation; stores the transition event (if any) in
+    /// `warning_event` for the notice driver. The `warning_active` flag is
+    /// toggled by the driver, which owns the notice-active gating.
+    ///
+    /// Both transitions are level-triggered: every offline frame past the
+    /// grace window re-emits `WarningShown` (the historic code re-published
+    /// the warning toast on every offline status frame, so a manually
+    /// dismissed toast reappears), and every online frame with the warning
+    /// up re-emits `WarningCleared`.
+    pub(crate) fn observe(&mut self, available: bool, now: Instant) {
+        if available {
+            self.since = None;
+            if self.warning_active {
+                self.warning_event = Some(ServiceMissingEvent::WarningCleared);
+            }
+            return;
+        }
+        if self.since.is_none() {
+            self.since = Some(now);
+        }
+        if self
+            .since
+            .is_some_and(|since| now.duration_since(since) >= SERVICE_MISSING_GRACE)
+        {
+            self.warning_event = Some(ServiceMissingEvent::WarningShown);
+        }
+    }
+}
+
 impl GlobalSearchState {
+    /// Clears the in-flight query tracking trio, shared by the result/error
+    /// response handlers and the open/close transitions. Deliberately does
+    /// NOT clear `pending_query_dispatch_at`: the historic response branches
+    /// left a pending debounce refresh untouched.
+    pub(crate) fn clear_in_flight(&mut self) {
+        self.loading = false;
+        self.in_flight_query = None;
+        self.in_flight_started_at = None;
+    }
+
+    /// Resets the session-scoped fields shared by `open_global_search` and
+    /// `close_global_search` (previously duplicated block by block).
+    pub(crate) fn reset_session(&mut self) {
+        self.clear_in_flight();
+        self.pending_query_dispatch_at = None;
+        self.requested_offset = 0;
+        self.requested_limit = DEFAULT_PAGE_LIMIT;
+        self.scroll_offset_y = 0.0;
+        self.last_scroll_offset_y = 0.0;
+        self.session_total_indexed = 0;
+        self.tag_filter = GlobalSearchTagFilter::All;
+    }
+
     pub fn new(
         sender: Sender<crate::workers::global_search_worker::GlobalSearchRequest>,
         receiver: Receiver<crate::workers::global_search_worker::GlobalSearchResponse>,
@@ -295,16 +483,13 @@ impl GlobalSearchState {
             in_flight_query: None,
             in_flight_started_at: None,
             requested_offset: 0,
-            requested_limit: 500,
+            requested_limit: DEFAULT_PAGE_LIMIT,
             has_more_results: false,
             available: false,
-            service_missing_since: None,
+            service_missing: ServiceMissingNotice::default(),
             service_install_in_flight: false,
             service_install_rx: None,
-            service_missing_warning_active: false,
             last_check: Instant::now(),
-            last_status_received_at: Instant::now(),
-            last_progress_advance_at: Instant::now(),
             total_indexed: 0,
             session_total_indexed: 0,
             total_matches: None,
@@ -971,8 +1156,8 @@ mod tests {
     use crate::app::global_search_state::GlobalSearchTagFilter;
     use mtt_search_protocol::SearchResultItem;
 
-    fn state_with_tooltip_receiver(
-    ) -> (GlobalSearchState, std::sync::mpsc::Receiver<TooltipRequest>) {
+    fn state_with_tooltip_receiver()
+    -> (GlobalSearchState, std::sync::mpsc::Receiver<TooltipRequest>) {
         let (search_tx, _search_rx) = std::sync::mpsc::channel();
         let (_response_tx, response_rx) = std::sync::mpsc::channel();
         let mut state = GlobalSearchState::new(search_tx, response_rx);

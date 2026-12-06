@@ -53,6 +53,7 @@ pub enum GlobalSearchResponse {
 }
 
 const OFFLINE_FAILURE_THRESHOLD: u8 = 3;
+/// single attempt by design (kept per user decision); the retry branch is reserved
 const STATUS_RETRY_COUNT: usize = 1;
 const SEARCH_RETRY_COUNT: usize = 2;
 const MIN_QUERY_LEN_FOR_SERVICE_SEARCH: usize = 1;
@@ -60,35 +61,22 @@ const MIN_QUERY_LEN_FOR_EXACT_TOTAL_COUNT: usize = 2;
 const TOTAL_COUNT_PAGE_LIMIT: u32 = 1_000;
 const ACTIVE_STATUS_POLL_MS: u64 = 250;
 const IDLE_STATUS_POLL_MS: u64 = 1_000;
+/// Idle re-poll when no status tracking is active (worker-side; kept local
+/// to avoid a workers → app-layer reverse dependency).
+const IDLE_REPOLL: std::time::Duration = std::time::Duration::from_secs(30);
 
-fn is_transient_ipc_error(message: &str) -> bool {
-    let m = message.to_ascii_lowercase();
-    m.contains("all pipe instances are busy")
-        || m.contains("no process is on the other end of the pipe")
-        || m.contains("pipe closed during read")
-        || m.contains("search service timeout")
-        || m.contains("peeknamedpipe failed")
-        || m.contains("readfile failed")
-        || m.contains("writefile failed")
-}
+use crate::infrastructure::ipc_error;
+use crate::infrastructure::user_session_search::{append_unique_by, presets};
 
 fn normalize_result_path(path: &str) -> String {
-    let lower = path.to_ascii_lowercase();
-    let stripped = lower.strip_prefix(r"\\?\").unwrap_or(&lower);
-
-    if stripped.len() > 3 {
-        stripped.trim_end_matches('\\').to_string()
-    } else {
-        stripped.to_string()
-    }
+    crate::infrastructure::user_session_search::normalize_path_key_with(
+        path,
+        presets::ASCII_BACKSLASH_TRIM,
+    )
 }
 
 fn service_volume_letters(volumes: &[VolumeStatus]) -> HashSet<char> {
     volumes.iter().map(|volume| volume.drive_letter).collect()
-}
-
-fn volume_is_actively_scanning(volume: &VolumeStatus) -> bool {
-    volume.state == "scanning"
 }
 
 /// Folder sizes are not served yet: poll fast so the progress toast moves.
@@ -109,7 +97,7 @@ fn status_poll_interval(
         if !service_available
             || volumes.is_empty()
             || volumes.iter().any(|volume| {
-                volume_is_actively_scanning(volume) || volume_is_preparing_folder_sizes(volume)
+                VolumeStatus::is_scanning(volume) || volume_is_preparing_folder_sizes(volume)
             })
         {
             std::time::Duration::from_millis(ACTIVE_STATUS_POLL_MS)
@@ -124,25 +112,9 @@ fn append_unique_items(
     extra: Vec<SearchResultItem>,
     max_limit: usize,
 ) {
-    if target.len() >= max_limit {
-        return;
-    }
-
-    let mut seen_paths = HashSet::with_capacity((target.len() + extra.len()).min(2048));
-    for item in target.iter() {
-        seen_paths.insert(normalize_result_path(&item.full_path));
-    }
-
-    for item in extra {
-        if target.len() >= max_limit {
-            break;
-        }
-
-        let key = normalize_result_path(&item.full_path);
-        if seen_paths.insert(key) {
-            target.push(item);
-        }
-    }
+    append_unique_by(target, extra, Some(max_limit), |path| {
+        normalize_result_path(path)
+    });
 }
 
 fn query_service_with_retry(
@@ -156,7 +128,7 @@ fn query_service_with_retry(
         match crate::infrastructure::global_search::search(query, offset, limit) {
             Ok(page) => return Ok(page),
             Err(e) => {
-                let transient = is_transient_ipc_error(&e);
+                let transient = ipc_error::is_transient_pipe_error(ipc_error::classify(&e));
                 last_error = Some(e.clone());
 
                 if !transient || attempt + 1 >= SEARCH_RETRY_COUNT {
@@ -270,15 +242,48 @@ fn spawn_total_count_task(
     }
 }
 
-fn refresh_and_send_status(
-    sender: &Sender<GlobalSearchResponse>,
-    session_index: &mut crate::infrastructure::user_session_search::UserSessionSearchIndex,
-    last_known_available: &mut bool,
-    last_known_total_indexed: &mut u64,
-    last_known_status_volumes: &mut Vec<VolumeStatus>,
-    last_known_service_executable_path: &mut String,
-    consecutive_failures: &mut u8,
-) {
+/// Mutable status state shared by every `refresh_and_send_status` call site
+/// (refactor group G2, item D8). Field semantics are unchanged from the
+/// previous loose local variables.
+struct WorkerState {
+    session_index: crate::infrastructure::user_session_search::UserSessionSearchIndex,
+    last_known_available: bool,
+    last_known_total_indexed: u64,
+    last_known_status_volumes: Vec<VolumeStatus>,
+    last_known_service_executable_path: String,
+    consecutive_failures: u8,
+}
+
+/// Coalescing accumulator shared by the initial request and the channel
+/// drain (previously two identical `match` blocks).
+#[derive(Default)]
+struct Coalesced {
+    latest_search: Option<(String, u32, u32)>,
+    pending_status_check: bool,
+    next_tracking_state: Option<bool>,
+}
+
+impl Coalesced {
+    fn absorb(&mut self, request: GlobalSearchRequest) {
+        match request {
+            GlobalSearchRequest::Search {
+                query,
+                offset,
+                limit,
+            } => {
+                self.latest_search = Some((query, offset, limit));
+            }
+            GlobalSearchRequest::CheckStatus => {
+                self.pending_status_check = true;
+            }
+            GlobalSearchRequest::SetStatusTracking { active } => {
+                self.next_tracking_state = Some(active);
+            }
+        }
+    }
+}
+
+fn refresh_and_send_status(sender: &Sender<GlobalSearchResponse>, state: &mut WorkerState) {
     let ping_ok = crate::infrastructure::global_search::ping();
     let mut status_ok: Option<IndexStatusInfo> = None;
     let mut last_error: Option<String> = None;
@@ -292,7 +297,9 @@ fn refresh_and_send_status(
                 }
                 Err(e) => {
                     last_error = Some(e.clone());
-                    if attempt + 1 < STATUS_RETRY_COUNT && is_transient_ipc_error(&e) {
+                    if attempt + 1 < STATUS_RETRY_COUNT
+                        && ipc_error::is_transient_pipe_error(ipc_error::classify(&e))
+                    {
                         std::thread::sleep(std::time::Duration::from_millis(140));
                         continue;
                     }
@@ -302,60 +309,65 @@ fn refresh_and_send_status(
         }
 
         if let Some(status) = status_ok {
-            if *last_known_service_executable_path != status.service_executable_path {
+            if state.last_known_service_executable_path != status.service_executable_path {
                 log::info!(
                     "[GLOBAL-SEARCH] Connected to service binary: {}",
                     status.service_executable_path
                 );
-                *last_known_service_executable_path = status.service_executable_path.clone();
+                state.last_known_service_executable_path = status.service_executable_path.clone();
             }
-            *last_known_available = true;
-            *last_known_total_indexed = status.total_files_indexed;
-            *last_known_status_volumes = status.volumes.clone();
-            *consecutive_failures = 0;
+            state.last_known_available = true;
+            state.last_known_total_indexed = status.total_files_indexed;
+            state.last_known_status_volumes = status.volumes.clone();
+            state.consecutive_failures = 0;
         } else {
-            *consecutive_failures = (*consecutive_failures).saturating_add(1);
-            let transient = last_error.as_deref().is_some_and(is_transient_ipc_error);
-            if !(transient && *last_known_available)
-                && *consecutive_failures >= OFFLINE_FAILURE_THRESHOLD
+            state.consecutive_failures = state.consecutive_failures.saturating_add(1);
+            let transient = last_error
+                .as_deref()
+                .is_some_and(|e| ipc_error::is_transient_pipe_error(ipc_error::classify(e)));
+            if !(transient && state.last_known_available)
+                && state.consecutive_failures >= OFFLINE_FAILURE_THRESHOLD
             {
-                *last_known_available = false;
+                state.last_known_available = false;
             }
             if let Some(error) = last_error.as_deref() {
                 log::warn!(
                     "[GLOBAL-SEARCH] Service status refresh failed attempts={} consecutive_failures={} reason={}",
                     STATUS_RETRY_COUNT,
-                    *consecutive_failures,
+                    state.consecutive_failures,
                     error
                 );
             }
         }
     } else {
-        *consecutive_failures = (*consecutive_failures).saturating_add(1);
-        if *consecutive_failures >= OFFLINE_FAILURE_THRESHOLD {
-            *last_known_available = false;
+        state.consecutive_failures = state.consecutive_failures.saturating_add(1);
+        if state.consecutive_failures >= OFFLINE_FAILURE_THRESHOLD {
+            state.last_known_available = false;
         }
         log::warn!(
             "[GLOBAL-SEARCH] Search service ping failed consecutive_failures={}",
-            *consecutive_failures
+            state.consecutive_failures
         );
     }
 
-    let service_volume_letters = service_volume_letters(last_known_status_volumes);
-    session_index.refresh(&service_volume_letters, *last_known_available, false);
-    let local_total = session_index.total_indexed();
-    let available = *last_known_available || session_index.has_indexed_items();
-    let total_indexed = *last_known_total_indexed;
-    let indexing_in_progress = last_known_status_volumes
+    let service_volume_letters = service_volume_letters(&state.last_known_status_volumes);
+    state
+        .session_index
+        .refresh(&service_volume_letters, state.last_known_available, false);
+    let local_total = state.session_index.total_indexed();
+    let available = state.last_known_available || state.session_index.has_indexed_items();
+    let total_indexed = state.last_known_total_indexed;
+    let indexing_in_progress = state
+        .last_known_status_volumes
         .iter()
-        .any(volume_is_actively_scanning);
+        .any(VolumeStatus::is_scanning);
 
     let _ = sender.send(GlobalSearchResponse::Status {
         available,
         total_indexed,
         session_total_indexed: local_total,
         indexing_in_progress,
-        volumes: last_known_status_volumes.clone(),
+        volumes: state.last_known_status_volumes.clone(),
     });
 }
 
@@ -368,39 +380,33 @@ pub fn start_global_search_worker(
     std::thread::spawn(move || {
         let total_count_generation = Arc::new(AtomicU64::new(0));
         let total_count_in_flight = Arc::new(AtomicBool::new(false));
-        let mut last_known_available = false;
-        let mut last_known_total_indexed = 0u64;
-        let mut last_known_status_volumes = Vec::<VolumeStatus>::new();
-        let mut last_known_service_executable_path = String::new();
-        let mut consecutive_failures = 0u8;
+        let mut state = WorkerState {
+            session_index: crate::infrastructure::user_session_search::UserSessionSearchIndex::new(
+            ),
+            last_known_available: false,
+            last_known_total_indexed: 0u64,
+            last_known_status_volumes: Vec::<VolumeStatus>::new(),
+            last_known_service_executable_path: String::new(),
+            consecutive_failures: 0u8,
+        };
         let mut status_tracking_active = false;
-        let mut session_index =
-            crate::infrastructure::user_session_search::UserSessionSearchIndex::new();
 
         // Prime status push at worker startup.
-        refresh_and_send_status(
-            &sender,
-            &mut session_index,
-            &mut last_known_available,
-            &mut last_known_total_indexed,
-            &mut last_known_status_volumes,
-            &mut last_known_service_executable_path,
-            &mut consecutive_failures,
-        );
+        refresh_and_send_status(&sender, &mut state);
         ctx.request_repaint();
 
         loop {
             let initial_request = match status_poll_interval(
                 status_tracking_active,
-                last_known_available,
-                &last_known_status_volumes,
+                state.last_known_available,
+                &state.last_known_status_volumes,
             ) {
                 Some(timeout) => match receiver.recv_timeout(timeout) {
                     Ok(request) => Some(request),
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                 },
-                None => match receiver.recv_timeout(std::time::Duration::from_secs(30)) {
+                None => match receiver.recv_timeout(IDLE_REPOLL) {
                     Ok(request) => Some(request),
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                         // PERF-06: even while idle (search overlay closed),
@@ -408,7 +414,7 @@ pub fn start_global_search_worker(
                         // finished scan does not linger in the channel holding
                         // a full volume's worth of items alongside the stale
                         // in-memory index.
-                        session_index.drain_completed_rescans();
+                        state.session_index.drain_completed_rescans();
                         continue;
                     }
                     Err(_) => break,
@@ -417,55 +423,26 @@ pub fn start_global_search_worker(
 
             // ── Coalesce: drain the channel, keeping only the latest Search
             //    and noting whether any CheckStatus was enqueued. ──────────
-            let mut latest_search: Option<(String, u32, u32)> = None;
-            let mut pending_status_check = initial_request.is_none();
-            let mut next_tracking_state: Option<bool> = None;
-
+            let mut coalesced = Coalesced {
+                pending_status_check: initial_request.is_none(),
+                ..Coalesced::default()
+            };
             if let Some(request) = initial_request {
-                match request {
-                    GlobalSearchRequest::Search {
-                        query,
-                        offset,
-                        limit,
-                    } => {
-                        latest_search = Some((query, offset, limit));
-                    }
-                    GlobalSearchRequest::CheckStatus => {
-                        pending_status_check = true;
-                    }
-                    GlobalSearchRequest::SetStatusTracking { active } => {
-                        next_tracking_state = Some(active);
-                    }
-                }
+                coalesced.absorb(request);
             }
-
             while let Ok(next) = receiver.try_recv() {
-                match next {
-                    GlobalSearchRequest::Search {
-                        query,
-                        offset,
-                        limit,
-                    } => {
-                        latest_search = Some((query, offset, limit));
-                    }
-                    GlobalSearchRequest::CheckStatus => {
-                        pending_status_check = true;
-                    }
-                    GlobalSearchRequest::SetStatusTracking { active } => {
-                        next_tracking_state = Some(active);
-                    }
-                }
+                coalesced.absorb(next);
             }
 
-            if let Some(active) = next_tracking_state {
+            if let Some(active) = coalesced.next_tracking_state {
                 status_tracking_active = active;
                 if active {
-                    pending_status_check = true;
+                    coalesced.pending_status_check = true;
                 }
             }
 
             // ── Search always takes priority over status checks ──────────
-            if let Some((query, offset, limit)) = latest_search {
+            if let Some((query, offset, limit)) = coalesced.latest_search {
                 let total_count_token = if offset == 0 {
                     total_count_generation.fetch_add(1, Ordering::Relaxed) + 1
                 } else {
@@ -487,9 +464,11 @@ pub fn start_global_search_worker(
                 }
 
                 if should_skip_service_query(&query, offset) {
-                    let local_total_matches = session_index.count_matches(&query);
+                    let local_total_matches = state.session_index.count_matches(&query);
                     let (local_items, local_has_more) =
-                        session_index.search_page(&query, offset as usize, max_limit);
+                        state
+                            .session_index
+                            .search_page(&query, offset as usize, max_limit);
                     let _ = sender.send(GlobalSearchResponse::Results {
                         query,
                         items: local_items,
@@ -503,13 +482,13 @@ pub fn start_global_search_worker(
                 }
 
                 // Never scan drives in the query path; use cached session index only.
-                session_index.poll_fast_updates();
+                state.session_index.poll_fast_updates();
 
                 match query_service_with_retry(&query, offset, limit) {
                     Ok(service_page) => {
                         let local_total_matches =
                             if offset == 0 || service_page.total_matches.is_some() {
-                                Some(session_index.count_matches(&query))
+                                Some(state.session_index.count_matches(&query))
                             } else {
                                 None
                             };
@@ -527,11 +506,9 @@ pub fn start_global_search_worker(
                             let local_limit = max_limit.saturating_sub(merged.len());
 
                             if local_limit > 0 {
-                                let (local_items, local_has_more) = session_index.search_page(
-                                    &query,
-                                    local_offset as usize,
-                                    local_limit,
-                                );
+                                let (local_items, local_has_more) = state
+                                    .session_index
+                                    .search_page(&query, local_offset as usize, local_limit);
                                 append_unique_items(&mut merged, local_items, max_limit);
                                 has_more = local_has_more;
                             } else {
@@ -542,8 +519,9 @@ pub fn start_global_search_worker(
                                 let next_offset = offset.saturating_add(merged.len() as u32);
                                 if next_offset >= service_total {
                                     let local_offset = next_offset.saturating_sub(service_total);
-                                    let (probe_items, probe_has_more) =
-                                        session_index.search_page(&query, local_offset as usize, 1);
+                                    let (probe_items, probe_has_more) = state
+                                        .session_index
+                                        .search_page(&query, local_offset as usize, 1);
                                     has_more = !probe_items.is_empty() || probe_has_more;
                                 }
                             }
@@ -574,25 +552,19 @@ pub fn start_global_search_worker(
                         }
                     }
                     Err(e) => {
-                        let transient = is_transient_ipc_error(&e);
+                        let transient = ipc_error::is_transient_pipe_error(ipc_error::classify(&e));
                         if transient {
                             let _ = crate::infrastructure::global_search::warm_index();
-                            refresh_and_send_status(
-                                &sender,
-                                &mut session_index,
-                                &mut last_known_available,
-                                &mut last_known_total_indexed,
-                                &mut last_known_status_volumes,
-                                &mut last_known_service_executable_path,
-                                &mut consecutive_failures,
-                            );
+                            refresh_and_send_status(&sender, &mut state);
                         }
 
-                        let local_total_matches = session_index.count_matches(&query);
+                        let local_total_matches = state.session_index.count_matches(&query);
                         let (local_items, local_has_more) =
-                            session_index.search_page(&query, offset as usize, max_limit);
-                        let can_use_local_only = !last_known_available
-                            && last_known_total_indexed == 0
+                            state
+                                .session_index
+                                .search_page(&query, offset as usize, max_limit);
+                        let can_use_local_only = !state.last_known_available
+                            && state.last_known_total_indexed == 0
                             && !local_items.is_empty();
 
                         if can_use_local_only {
@@ -614,17 +586,9 @@ pub fn start_global_search_worker(
                     }
                 }
                 // Don't cascade status check after search — keeps the worker responsive.
-            } else if pending_status_check {
+            } else if coalesced.pending_status_check {
                 // Only process status check when no search is pending.
-                refresh_and_send_status(
-                    &sender,
-                    &mut session_index,
-                    &mut last_known_available,
-                    &mut last_known_total_indexed,
-                    &mut last_known_status_volumes,
-                    &mut last_known_service_executable_path,
-                    &mut consecutive_failures,
-                );
+                refresh_and_send_status(&sender, &mut state);
             }
 
             ctx.request_repaint();

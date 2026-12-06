@@ -143,19 +143,10 @@ pub(super) fn should_block_file_panel_input_for_pending_confirmation(
 }
 
 pub(super) fn normalize_path_for_compare(path: &Path) -> String {
-    let lower = path.to_string_lossy().to_ascii_lowercase();
-    let normalized = if let Some(stripped) = lower.strip_prefix(r"\\?\unc\") {
-        format!(r"\\{stripped}")
-    } else if let Some(stripped) = lower.strip_prefix(r"\\?\") {
-        stripped.to_string()
-    } else {
-        lower
-    };
-    if normalized.len() > 3 {
-        normalized.trim_end_matches(['\\', '/']).to_string()
-    } else {
-        normalized
-    }
+    crate::infrastructure::user_session_search::normalize_path_key_with(
+        path.to_string_lossy().as_ref(),
+        crate::infrastructure::user_session_search::presets::ASCII_UNC_TRIM_BOTH,
+    )
 }
 
 #[cfg(test)]

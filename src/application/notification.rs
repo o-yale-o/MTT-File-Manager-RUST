@@ -266,18 +266,20 @@ impl NotificationManager {
 
     /// Shows a non-dismissible information toast until it is replaced or dismissed internally.
     pub fn persistent_info(&mut self, key: &'static str, message: impl Into<String>) {
-        let mut notification = AppNotification::info(message);
-        notification.duration = None;
-        notification.dismissible = false;
-        self.replace_keyed(key, notification);
+        self.replace_keyed(key, Self::persistent_info_notification(message));
     }
 
     /// Persistent info toast with animated trailing dots (progress style).
     pub fn animated_info(&mut self, key: &'static str, message: impl Into<String>) {
-        let mut notification = AppNotification::info(message).animated();
+        self.replace_keyed(key, Self::persistent_info_notification(message).animated());
+    }
+
+    /// Shared body of `persistent_info` / `animated_info`.
+    fn persistent_info_notification(message: impl Into<String>) -> AppNotification {
+        let mut notification = AppNotification::info(message);
         notification.duration = None;
         notification.dismissible = false;
-        self.replace_keyed(key, notification);
+        notification
     }
 
     /// Replaces a keyed notification with a regular success toast.

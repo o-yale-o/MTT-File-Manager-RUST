@@ -143,17 +143,10 @@ pub(crate) fn path_name_matches_query(path: &Path, matcher: &NameQuery) -> bool 
 }
 
 pub(crate) fn normalize_search_path_key(path: &str) -> String {
-    let slash_normalized = path.replace('/', "\\");
-    let stripped = slash_normalized
-        .strip_prefix(r"\\?\")
-        .or_else(|| slash_normalized.strip_prefix(r"\\.\"))
-        .unwrap_or(&slash_normalized);
-
-    if stripped.len() > 3 {
-        stripped.trim_end_matches('\\').to_lowercase()
-    } else {
-        stripped.to_lowercase()
-    }
+    crate::infrastructure::user_session_search::normalize_path_key_with(
+        path,
+        crate::infrastructure::user_session_search::presets::UNICODE_SLASH_AND_DEVICE,
+    )
 }
 
 #[cfg(test)]
