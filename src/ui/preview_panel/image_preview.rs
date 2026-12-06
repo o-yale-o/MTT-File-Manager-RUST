@@ -16,8 +16,7 @@ pub fn render_texture_with_overlay(
     let image_resp = preview_image(ui, tex);
 
     let extension = file.path.extension().and_then(|e| e.to_str()).unwrap_or("");
-    let launch_kind =
-        classify_launch(extension).filter(|kind| *kind != LaunchKind::Text);
+    let launch_kind = classify_launch(extension).filter(|kind| *kind != LaunchKind::Text);
     let preview_launch_allowed = launch_allowed(&file.path);
 
     let media_rect = image_resp.rect;

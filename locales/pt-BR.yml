@@ -779,7 +779,6 @@ preview:
   pdf_next_page: "Próxima página"
   pdf_open_viewer: "Abrir na janela do visualizador"
   docx_open_viewer: "Abrir na janela do visualizador"
-  text_truncated: "Arquivo grande — mostrando apenas os primeiros 2 MB"
   select_item: "Selecione um único item para ver detalhes"
   items_selected: "%{count} itens selecionados"
   total_size: "Tamanho total: %{size}"

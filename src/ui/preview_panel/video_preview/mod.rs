@@ -24,18 +24,12 @@ pub fn render_media_launcher(
     svg_manager: &mut SvgIconManager,
     texture: Option<&egui::TextureHandle>,
 ) -> Option<PreviewPanelAction> {
-    let preview_launch_allowed = !crate::domain::file_entry::is_path_inside_archive(&file.path);
+    let preview_launch_allowed = super::layout::launch_allowed(&file.path);
     let max_preview_width = ui.available_width() - 16.0;
     let max_preview_height = PREVIEW_MAX_HEIGHT;
-    let max_preview_size = egui::vec2(max_preview_width, max_preview_height);
 
     let media_rect = if let Some(tex) = texture {
-        ui.add(
-            egui::Image::new(tex)
-                .max_size(max_preview_size)
-                .shrink_to_fit(),
-        )
-        .rect
+        super::layout::preview_image(ui, tex).rect
     } else {
         let desired_size = egui::vec2(max_preview_width.max(120.0), max_preview_height);
         let (rect, _) = ui.allocate_exact_size(desired_size, egui::Sense::hover());
@@ -84,8 +78,7 @@ pub fn render_media_launcher(
         rect
     };
 
-    let hover_pos = ui.input(|i| i.pointer.hover_pos());
-    let is_hovered = hover_pos.is_some_and(|pos| media_rect.contains(pos));
+    let is_hovered = ui.rect_contains_pointer(media_rect);
 
     if preview_launch_allowed && is_hovered {
         let center_size = 64.0;

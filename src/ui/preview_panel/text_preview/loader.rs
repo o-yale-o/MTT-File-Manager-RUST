@@ -6,26 +6,15 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use super::render::{build_virtual_lines, VirtualLines};
-
 pub(crate) struct CachedText {
     pub(crate) text: Arc<String>,
-    /// Total file size in bytes when it was read.
-    pub(crate) total_size: u64,
     pub(crate) error: Option<String>,
-    /// Virtualization data for big files: byte offset of each line start
-    /// (line i spans offsets[i]..offsets[i+1]) and the longest line in chars
-    /// (drives the horizontal scroll extent).
-    pub(crate) virtual_lines: Option<Arc<VirtualLines>>,
 }
 
 /// Shared loader result used by text and markdown previews.
 pub(crate) struct SharedText {
     pub text: Arc<String>,
     pub error: Option<String>,
-    pub virtual_lines: Option<Arc<VirtualLines>>,
-    /// File size in bytes when it was read (gates full-file highlighting).
-    pub total_size: u64,
 }
 
 /// Load (with per-path cache) the displayable text of `path`.
@@ -36,16 +25,12 @@ pub(crate) fn cached_text(ctx: &egui::Context, path: &StdPath) -> SharedText {
             return SharedText {
                 text: hit.text.clone(),
                 error: hit.error.clone(),
-                virtual_lines: hit.virtual_lines.clone(),
-                total_size: hit.total_size,
             };
         }
         let loaded: Arc<CachedText> = Arc::new(load_text(path));
         let shared = SharedText {
             text: loaded.text.clone(),
             error: loaded.error.clone(),
-            virtual_lines: loaded.virtual_lines.clone(),
-            total_size: loaded.total_size,
         };
         d.insert_temp(id, loaded);
         shared
@@ -55,7 +40,6 @@ pub(crate) fn cached_text(ctx: &egui::Context, path: &StdPath) -> SharedText {
 pub(crate) fn load_text(path: &StdPath) -> CachedText {
     match std::fs::read(path) {
         Ok(bytes) => {
-            let total_size = bytes.len() as u64;
             // No truncation: big files load in full and are rendered through
             // the virtualized viewer (only visible lines hit the layout pass).
             // Align to a UTF-16 boundary when the file has a BOM.
@@ -69,22 +53,14 @@ pub(crate) fn load_text(path: &StdPath) -> CachedText {
             // LF, and replace any other control characters with a space so no
             // raw control glyphs ever reach the screen.
             let text = sanitize_for_display(&text);
-            // Every file renders through the per-line path (line-number
-            // gutter), so build the line index regardless of size. The O(n)
-            // scan is cheap — a 2 MB file indexes in well under a millisecond.
-            let virtual_lines = Some(Arc::new(build_virtual_lines(&text)));
             CachedText {
                 text: Arc::new(text),
-                total_size,
                 error: None,
-                virtual_lines,
             }
         }
         Err(e) => CachedText {
             text: Arc::new(String::new()),
-            total_size: 0,
             error: Some(format!("{}: {}", path.display(), e)),
-            virtual_lines: None,
         },
     }
 }
@@ -250,7 +226,7 @@ mod encoding_tests {
     /// Regression: a full-file load (larger than any viewport) must not
     /// panic or truncate. Uses a UNIQUE temp path: a fixed file name would
     /// collide with the same-named test running in parallel worktrees or
-    /// processes, and the text cache is keyed by path process-wide.
+    /// processes.
     #[test]
     fn full_load_of_virtual_file_does_not_panic() {
         let dir = std::env::temp_dir().join(format!(
@@ -263,7 +239,8 @@ mod encoding_tests {
         std::fs::write(&dir, &content).unwrap();
         let loaded = super::load_text(&dir);
         assert!(loaded.error.is_none());
-        let lines = loaded.virtual_lines.expect("virtual path engaged");
+        let lines =
+            super::super::render::build_virtual_lines(&loaded.text);
         assert!(lines.offsets.len() > 100000);
         assert_eq!(*loaded.text, content);
         let _ = std::fs::remove_file(&dir);

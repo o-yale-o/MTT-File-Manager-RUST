@@ -110,8 +110,8 @@ mod tests {
 
     #[test]
     fn classifies_by_extension_not_file_name() {
-        // A path named like `a.pdf.txt` routes by the *passed* extension, not
-        // the file name — pdf beats text because it is matched first.
+        // A path named like `a.pdf.txt` routes by the *passed* extension,
+        // not the file name: pdf and text are both real extensions here.
         let f = entry(r"C:\a.pdf.txt", false);
         assert_eq!(classify_preview(&f, "pdf"), PreviewKind::Pdf);
         assert_eq!(classify_preview(&f, "txt"), PreviewKind::Text);
