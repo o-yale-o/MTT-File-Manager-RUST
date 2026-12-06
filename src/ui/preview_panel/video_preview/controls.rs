@@ -7,8 +7,16 @@ mod layout;
 mod pickers;
 mod seek_bar;
 
+pub(crate) use layout::CONTROL_BAR_HEIGHT;
 use layout::{docked_controls_need_time_row, docked_volume_slider_width};
 use seek_bar::draw_seek_bar;
+
+use crate::ui::preview_panel::video_preview::fullscreen_transition::{leave_fullscreen, ExitOptions};
+
+/// Run an MPV FFI action, catching a potential panic so the UI thread survives.
+fn guarded(action: impl FnOnce()) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(action));
+}
 
 /// Result from video control interactions.
 pub enum ControlAction {
@@ -113,15 +121,15 @@ fn draw_basic_controls(
             } else {
                 // In detached mode (standalone controls): re-dock
                 if preview.is_maximized() {
-                    preview.set_fullscreen_applied(false);
-                    preview.set_forced_size(None);
-                    preview.reset_last_rect();
-                    ui.ctx()
-                        .send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
-                    if preview.prev_app_maximized() {
-                        ui.ctx()
-                            .send_viewport_cmd(egui::ViewportCommand::Maximized(true));
-                    }
+                    leave_fullscreen(
+                        ui,
+                        preview,
+                        ExitOptions {
+                            toggle_maximized: false,
+                            clear_forced_size: true,
+                            reset_last_rect: true,
+                        },
+                    );
                 }
                 preview.toggle_detached();
             }
@@ -131,7 +139,6 @@ fn draw_basic_controls(
     ui.add_space(2.0);
 
     // Volume Button (Mute/Unmute)
-    // CRASH FIX: Use try-lock pattern to avoid deadlock with MPV thread
     let vol_icon = if is_muted { "vol_mute" } else { "vol_high" };
     if let Some(tex) = svg_manager.get_icon(ui.ctx(), vol_icon, 48, icon_color_val) {
         let vol_tooltip = if is_muted {
@@ -140,10 +147,7 @@ fn draw_basic_controls(
             rust_i18n::t!("video.mute_btn")
         };
         if add_icon_button(ui, &tex, btn_size, &vol_tooltip, ui.visuals().dark_mode) {
-            // SAFETY: Wrap in catch_unwind to prevent crash from FFI/panic
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                preview.toggle_mute();
-            }));
+            guarded(|| preview.toggle_mute());
         }
     }
 
@@ -156,10 +160,7 @@ fn draw_basic_controls(
         .add(egui::Slider::new(&mut vol, 0.0..=1.0).show_value(false))
         .changed()
     {
-        // SAFETY: Wrap in catch_unwind to prevent crash from FFI/panic
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            preview.set_volume(vol);
-        }));
+        guarded(|| preview.set_volume(vol));
         return Some(ControlAction::VolumeChanged(vol));
     }
     None
@@ -295,7 +296,8 @@ pub fn draw_detached_controls(
     result
 }
 
-/// Legacy function for backward compatibility - delegates to appropriate version
+/// Shared entry point for the video control bar: dispatches to the detached
+/// (full) layout or the docked (compact) layout.
 /// Returns a `ControlAction` if the user interacted with a control.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_video_controls(
@@ -308,9 +310,9 @@ pub fn draw_video_controls(
     duration: f64,
     volume: f32,
     is_muted: bool,
-    is_detached: bool,
+    use_detached_layout: bool,
 ) -> Option<ControlAction> {
-    if is_detached {
+    if use_detached_layout {
         draw_detached_controls(
             ui,
             preview,

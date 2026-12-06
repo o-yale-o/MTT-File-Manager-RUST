@@ -1,5 +1,6 @@
 use super::{add_icon_button, icon_color};
 use crate::ui::components::MediaPreview;
+use crate::ui::preview_panel::video_preview::fullscreen_transition::{leave_fullscreen, ExitOptions};
 use crate::ui::svg_icons::SvgIconManager;
 use eframe::egui;
 
@@ -71,16 +72,15 @@ pub(super) fn draw_detached_buttons(
                     preview.toggle_maximized();
                 } else {
                     // Exiting fullscreen
-                    preview.set_fullscreen_applied(false);
-                    preview.set_forced_size(None);
-                    preview.reset_last_rect();
-                    preview.toggle_maximized();
-                    ui.ctx()
-                        .send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
-                    if preview.prev_app_maximized() {
-                        ui.ctx()
-                            .send_viewport_cmd(egui::ViewportCommand::Maximized(true));
-                    }
+                    leave_fullscreen(
+                        ui,
+                        preview,
+                        ExitOptions {
+                            toggle_maximized: true,
+                            clear_forced_size: true,
+                            reset_last_rect: true,
+                        },
+                    );
                 }
             }
         }

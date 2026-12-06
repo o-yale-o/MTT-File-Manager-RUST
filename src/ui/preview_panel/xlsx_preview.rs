@@ -6,10 +6,9 @@
 //! sheet is larger (open the standalone viewer for the full sheet).
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::sync::mpsc::{channel, Receiver, TryRecvError};
 
-use betteroffice_xlsx as _; // keep the standalone viewer dependency linked
+use super::async_job::{JobPoll, PanelJob};
+use super::layout::ERROR_COLOR;
 use calamine::{open_workbook_auto, Reader};
 use eframe::egui;
 use egui_extras::{Column, TableBuilder};
@@ -104,7 +103,7 @@ struct XlsxPanelState {
     pub(crate) total_rows: usize,
     pub(crate) total_cols: usize,
     loaded: bool,
-    in_flight: Option<Arc<Mutex<Option<Receiver<Result<SheetData, String>>>>>>,
+    job: PanelJob<SheetData>,
     failed: Option<String>,
     /// Display zoom multiplier for the cell table (1.0 = 100%).
     zoom: f32,
@@ -135,39 +134,34 @@ fn column_letter(mut col: usize) -> String {
 
 impl XlsxPanelState {
     fn request_sheet(&mut self, path: &Path, sheet_index: usize) {
-        if self.in_flight.is_some() {
+        if self.job.is_busy() {
             log::warn!("[XlsxPreview] request skipped: already in flight");
             return;
         }
         log::info!("[XlsxPreview] requesting sheet {sheet_index} of {}", path.display());
         let path_buf = path.to_path_buf();
-        let (tx, rx) = channel();
-        self.in_flight = Some(Arc::new(Mutex::new(Some(rx))));
         self.failed = None;
-        std::thread::Builder::new()
-            .name("xlsx-preview".into())
-            .spawn(move || {
-                let result = load_sheet(&path_buf, sheet_index);
-                log::info!(
-                    "[XlsxPreview] load thread done rows={} err={:?}",
-                    result.as_ref().map(|d| d.rows.len()).unwrap_or(0),
-                    result.as_ref().err()
-                );
-                let _ = tx.send(result);
-            })
-            .ok();
+        self.job.spawn("xlsx-preview", "xlsx", move || {
+            let result = load_sheet(&path_buf, sheet_index);
+            log::info!(
+                "[XlsxPreview] load thread done rows={} err={:?}",
+                result.as_ref().map(|d| d.rows.len()).unwrap_or(0),
+                result.as_ref().err()
+            );
+            result
+        });
     }
 }
 
 // ── Zoom persistence (small file in the app data dir) ──────────────────────
 
-pub(crate) mod zoom_store_probe_helpers {
-    pub fn load_zoom_default() -> f32 {
-        super::load_zoom_default()
-    }
-    pub fn save_zoom(zoom: f32) {
-        super::save_zoom(zoom)
-    }
+/// Parse a persisted zoom value: trimmed float, clamped to the 0.25–5.0
+/// range; anything else (missing/garbled/out of range) yields `None`.
+fn parse_zoom_text(text: &str) -> Option<f32> {
+    text.trim()
+        .parse::<f32>()
+        .ok()
+        .filter(|z| (0.25..=5.0).contains(z))
 }
 
 fn zoom_store_path() -> Option<PathBuf> {
@@ -180,8 +174,7 @@ fn zoom_store_path() -> Option<PathBuf> {
 fn load_zoom_default() -> f32 {
     zoom_store_path()
         .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|s| s.trim().parse::<f32>().ok())
-        .filter(|z| (0.25..=5.0).contains(z))
+        .and_then(|s| parse_zoom_text(&s))
         .unwrap_or(1.0)
 }
 
@@ -209,51 +202,31 @@ pub fn render_xlsx_preview(ui: &mut egui::Ui, ctx: &egui::Context, path: &Path) 
     let mut zoom_saved = state.zoom;
 
     // Poll the in-flight sheet load.
-    let rx = state
-        .in_flight
-        .as_ref()
-        .and_then(|slot| slot.lock().ok().and_then(|mut g| g.take()));
-    if let Some(rx) = rx {
-        match rx.try_recv() {
-            Ok(Ok(data)) => {
-                state.sheet_index = data.sheet_index;
-                state.sheet_names = data.sheet_names;
-                state.rows = data.rows;
-                state.max_cols = data.max_cols;
-                state.total_rows = data.total_rows;
-                state.total_cols = data.total_cols;
-                state.loaded = true;
-                state.failed = None;
-                state.in_flight = None;
-            }
-            Ok(Err(err)) => {
-                state.failed = Some(err);
-                state.in_flight = None;
-            }
-            Err(TryRecvError::Empty) => {
-                if let Some(slot) = &state.in_flight {
-                    if let Ok(mut guard) = slot.lock() {
-                        *guard = Some(rx);
-                    }
-                }
-
-                ctx.request_repaint_after(std::time::Duration::from_millis(50));
-            }
-            Err(TryRecvError::Disconnected) => {
-                state.failed = Some("xlsx render worker died".into());
-                state.in_flight = None;
-            }
+    match state.job.poll(ctx) {
+        JobPoll::Ready(data) => {
+            state.sheet_index = data.sheet_index;
+            state.sheet_names = data.sheet_names;
+            state.rows = data.rows;
+            state.max_cols = data.max_cols;
+            state.total_rows = data.total_rows;
+            state.total_cols = data.total_cols;
+            state.loaded = true;
+            state.failed = None;
         }
+        JobPoll::Failed(err) => {
+            state.failed = Some(err);
+        }
+        JobPoll::Pending => {}
     }
 
-    if !state.loaded && state.in_flight.is_none() && state.failed.is_none() {
+    if !state.loaded && !state.job.is_busy() && state.failed.is_none() {
         state.request_sheet(path, state.sheet_index);
     }
 
     let mut show_spinner = false;
     let mut switch_to: Option<usize> = None;
     if let Some(err) = &state.failed {
-        ui.colored_label(egui::Color32::from_rgb(232, 17, 35), err);
+        ui.colored_label(ERROR_COLOR, err);
     } else if !state.loaded {
         show_spinner = true;
         ui.add_space(30.0);
@@ -262,8 +235,9 @@ pub fn render_xlsx_preview(ui: &mut egui::Ui, ctx: &egui::Context, path: &Path) 
         ctx.request_repaint_after(std::time::Duration::from_millis(50));
     }
 
-    // NOTE: no early `return` above — the state (in-flight receiver included)
-    // MUST be persisted every frame or the fetch would restart forever.
+    // NOTE: no early `return` above — the state (in-flight job and error
+    // included) is persisted at the single exit at the bottom of this
+    // function, every frame.
     if !show_spinner {
         // Data table in a fixed-height viewport so the sheet tabs below stay
         // pinned at the bottom of the panel (Office-style).
@@ -374,7 +348,7 @@ pub fn render_xlsx_preview(ui: &mut egui::Ui, ctx: &egui::Context, path: &Path) 
 
     ui.add_space(6.0);
     // Bottom sheet tabs (Office-style). Returns the clicked sheet index.
-    switch_to = render_sheet_tabs(ui, &state.sheet_names, state.sheet_index, state.in_flight.is_some(), &mut state.zoom);
+    switch_to = render_sheet_tabs(ui, &state.sheet_names, state.sheet_index, state.job.is_busy(), &mut state.zoom);
 
     // Persist the zoom once it settles (small file in the app data dir).
     if (state.zoom - zoom_saved).abs() > 0.001 {
@@ -393,9 +367,8 @@ pub fn render_xlsx_preview(ui: &mut egui::Ui, ctx: &egui::Context, path: &Path) 
         }
     }
 
-    // Persist the panel state EVERY frame — losing this (e.g. via an early
-    // return) makes the next frame start from a fresh state and re-request
-    // the sheet forever (spinner never resolves).
+    // Persist the panel state every frame on this single exit — this is what
+    // keeps the in-flight job and the error flag alive across frames.
     ctx.data_mut(|d| d.insert_temp(id, state));
 }
 
@@ -536,5 +509,37 @@ mod tests {
         let mut separators = Vec::new();
         assert_eq!(grid_row_geometry(&[], 10.0, &mut separators), None);
         assert!(separators.is_empty());
+    }
+
+    #[test]
+    fn parse_zoom_accepts_valid_values_and_rejects_the_rest() {
+        assert_eq!(parse_zoom_text("1.750"), Some(1.75));
+        assert_eq!(parse_zoom_text(" 2.5 "), Some(2.5));
+        // Below the supported range → rejected (same rule as load_zoom_default).
+        assert_eq!(parse_zoom_text("0.1"), None);
+        assert_eq!(parse_zoom_text("x"), None);
+        assert_eq!(parse_zoom_text(""), None);
+    }
+
+    /// Roundtrip of the on-disk zoom text format: `format!("{:.3}")` write →
+    /// read → `parse_zoom_text`. Only the formatting + file I/O + parsing is
+    /// exercised; the real store lives in the app-data dir (untouched here),
+    /// so this runs in a unique temp subdirectory.
+    #[test]
+    fn zoom_text_format_parse_roundtrip() {
+        let dir = std::env::temp_dir().join(format!(
+            "mtt-xlsx-zoom-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("xlsx_preview_zoom.txt");
+        std::fs::write(&path, format!("{:.3}", 1.75_f32)).unwrap();
+        let stored = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(parse_zoom_text(&stored), Some(1.75));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

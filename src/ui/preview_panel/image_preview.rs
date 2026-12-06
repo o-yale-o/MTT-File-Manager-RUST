@@ -1,40 +1,11 @@
 use crate::domain::file_entry::FileEntry;
 use crate::ui::preview_panel::actions::{PreviewPanelAction, PREVIEW_MAX_HEIGHT};
+use crate::ui::preview_panel::layout::{launch_allowed, preview_image};
+use crate::ui::preview_panel::viewer_launch::{
+    classify_launch, draw_search_overlay, open_viewer, LaunchKind,
+};
 use crate::ui::svg_icons::SvgIconManager;
 use eframe::egui;
-
-fn draw_search_overlay(
-    ui: &mut egui::Ui,
-    media_rect: egui::Rect,
-    svg_manager: &mut SvgIconManager,
-) {
-    let center_size = 48.0;
-    let center_rect =
-        egui::Rect::from_center_size(media_rect.center(), egui::vec2(center_size, center_size));
-
-    ui.painter().rect_filled(
-        center_rect,
-        center_size / 2.0,
-        egui::Color32::from_black_alpha(100),
-    );
-
-    if let Some(tex_lupa) = svg_manager.get_icon(ui.ctx(), "search", 96, [255, 255, 255, 255]) {
-        ui.painter().image(
-            tex_lupa.id(),
-            center_rect.shrink(10.0),
-            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            egui::Color32::WHITE,
-        );
-    } else {
-        ui.painter().text(
-            center_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            "?",
-            egui::FontId::proportional(24.0),
-            egui::Color32::WHITE,
-        );
-    }
-}
 
 pub fn render_texture_with_overlay(
     ui: &mut egui::Ui,
@@ -42,76 +13,59 @@ pub fn render_texture_with_overlay(
     tex: &egui::TextureHandle,
     svg_manager: &mut SvgIconManager,
 ) -> Option<PreviewPanelAction> {
-    let max_preview_width = ui.available_width() - 16.0;
-    let max_preview_height = PREVIEW_MAX_HEIGHT;
-    let max_preview_size = egui::vec2(max_preview_width, max_preview_height);
-
-    let image_resp = ui.add(
-        egui::Image::new(tex)
-            .max_size(max_preview_size)
-            .shrink_to_fit(),
-    );
+    let image_resp = preview_image(ui, tex);
 
     let extension = file.path.extension().and_then(|e| e.to_str()).unwrap_or("");
-    let is_pdf = extension.eq_ignore_ascii_case("pdf");
-    let is_docx = crate::docx_viewer::is_docx_extension(extension);
-    let is_xlsx = crate::xlsx_viewer::is_xlsx_extension(extension);
-    let is_image = crate::infrastructure::windows::is_image_extension(extension);
-    let preview_launch_allowed = !crate::domain::file_entry::is_path_inside_archive(&file.path);
+    let launch_kind =
+        classify_launch(extension).filter(|kind| *kind != LaunchKind::Text);
+    let preview_launch_allowed = launch_allowed(&file.path);
 
     let media_rect = image_resp.rect;
-    let hover_pos = ui.input(|i| i.pointer.hover_pos());
-    let is_hovered = hover_pos.is_some_and(|pos| media_rect.contains(pos));
+    let is_hovered = ui.rect_contains_pointer(media_rect);
 
-    if preview_launch_allowed && is_hovered && (is_pdf || is_docx || is_xlsx || is_image) {
-        draw_search_overlay(ui, media_rect, svg_manager);
+    if preview_launch_allowed && is_hovered && launch_kind.is_some() {
+        draw_search_overlay(ui, media_rect, svg_manager, "?");
     }
 
-    // Area de clique = todo o thumbnail (PDF ou imagem)
-    if preview_launch_allowed
-        && is_pdf
-        && ui
-            .interact(
-                media_rect,
-                egui::Id::new("pdf_thumb_overlay"),
-                egui::Sense::click(),
-            )
-            .clicked()
-    {
-        crate::pdf_viewer::open_pdf_viewer(file.path.clone());
-    } else if preview_launch_allowed
-        && is_image
-        && ui
-            .interact(
-                media_rect,
-                egui::Id::new("image_thumb_overlay"),
-                egui::Sense::click(),
-            )
-            .clicked()
-    {
-        crate::image_viewer::open_image_viewer(file.path.clone());
-    } else if preview_launch_allowed
-        && is_docx
-        && ui
-            .interact(
-                media_rect,
-                egui::Id::new("docx_thumb_overlay"),
-                egui::Sense::click(),
-            )
-            .clicked()
-    {
-        crate::docx_viewer::open_docx_viewer(file.path.clone());
-    } else if preview_launch_allowed
-        && is_xlsx
-        && ui
-            .interact(
-                media_rect,
-                egui::Id::new("xlsx_thumb_overlay"),
-                egui::Sense::click(),
-            )
-            .clicked()
-    {
-        crate::xlsx_viewer::open_xlsx_viewer(file.path.clone());
+    // Click area = the whole thumbnail; one `ui.interact` per viewer family,
+    // preserving the original id strings. The dispatch order is decided by
+    // `classify_launch`; the match arms are just a dispatch.
+    if preview_launch_allowed {
+        match launch_kind {
+            Some(LaunchKind::Pdf)
+                if ui
+                    .interact(media_rect, egui::Id::new("pdf_thumb_overlay"), egui::Sense::click())
+                    .clicked() =>
+            {
+                open_viewer(LaunchKind::Pdf, &file.path);
+            }
+            Some(LaunchKind::Image)
+                if ui
+                    .interact(
+                        media_rect,
+                        egui::Id::new("image_thumb_overlay"),
+                        egui::Sense::click(),
+                    )
+                    .clicked() =>
+            {
+                open_viewer(LaunchKind::Image, &file.path);
+            }
+            Some(LaunchKind::Docx)
+                if ui
+                    .interact(media_rect, egui::Id::new("docx_thumb_overlay"), egui::Sense::click())
+                    .clicked() =>
+            {
+                open_viewer(LaunchKind::Docx, &file.path);
+            }
+            Some(LaunchKind::Xlsx)
+                if ui
+                    .interact(media_rect, egui::Id::new("xlsx_thumb_overlay"), egui::Sense::click())
+                    .clicked() =>
+            {
+                open_viewer(LaunchKind::Xlsx, &file.path);
+            }
+            _ => {}
+        }
     }
 
     None
@@ -135,12 +89,11 @@ pub fn render_gif_preview(
         );
 
         let media_rect = image_resp.rect;
-        let hover_pos = ui.input(|i| i.pointer.hover_pos());
-        let is_hovered = hover_pos.is_some_and(|pos| media_rect.contains(pos));
-        let preview_launch_allowed = !crate::domain::file_entry::is_path_inside_archive(&file.path);
+        let is_hovered = ui.rect_contains_pointer(media_rect);
+        let preview_launch_allowed = launch_allowed(&file.path);
 
         if preview_launch_allowed && is_hovered {
-            draw_search_overlay(ui, media_rect, svg_manager);
+            draw_search_overlay(ui, media_rect, svg_manager, "?");
         }
 
         if preview_launch_allowed
@@ -152,7 +105,7 @@ pub fn render_gif_preview(
                 )
                 .clicked()
         {
-            crate::image_viewer::open_image_viewer(file.path.clone());
+            open_viewer(LaunchKind::Image, &file.path);
         }
     } else if let Some(texture) = fallback_texture {
         let _ = render_texture_with_overlay(ui, file, texture, svg_manager);

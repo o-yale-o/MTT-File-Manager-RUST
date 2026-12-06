@@ -87,7 +87,7 @@ fn render_docked_content(
             duration,
             volume,
             is_muted,
-            false, // is_detached = false for docked mode
+            false, // use_detached_layout = false for docked mode
         ) {
             match ctrl {
                 ControlAction::VolumeChanged(vol) => {

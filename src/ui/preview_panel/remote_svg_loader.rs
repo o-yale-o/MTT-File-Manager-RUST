@@ -4,6 +4,15 @@
 //! support, a hard download timeout, and query-string-tolerant SVG matching.
 //!
 //! Ported/extended from MadEdit's RemoteSvgLoader.
+//!
+//! Submodules:
+//! - [`image_fit`]: the shared texture-size clamp.
+//! - [`svg_options`]: the two SVG rasterization font strategies.
+//! - [`fetch`]: file/HTTP byte fetching with the hard timeout.
+
+mod fetch;
+mod image_fit;
+mod svg_options;
 
 use std::collections::HashMap;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
@@ -12,6 +21,11 @@ use std::time::Duration;
 
 use eframe::egui;
 use egui::load::{ImageLoadResult, ImageLoader, ImagePoll, LoadError, SizeHint};
+
+pub(crate) use image_fit::clamp_texture_size;
+pub(crate) use svg_options::{mermaid_svg_options, raster_options};
+
+use fetch::fetch_bytes;
 
 const FETCH_TIMEOUT_SECS: u64 = 15;
 
@@ -77,14 +91,6 @@ fn should_claim(uri: &str) -> bool {
     false
 }
 
-fn raster_options() -> usvg_045::Options<'static> {
-    let mut options = usvg_045::Options::default();
-    let mut db = fontdb_sys::Database::new();
-    db.load_system_fonts();
-    options.fontdb = Arc::new(db);
-    options
-}
-
 fn timeout() -> Duration {
     Duration::from_secs(FETCH_TIMEOUT_SECS)
 }
@@ -139,17 +145,17 @@ fn decode_image(
                 SizeHint::Scale(scale.into())
             }
         };
-        let mut image = egui_extras::image::load_svg_bytes_with_size(bytes, hint, options)?;
         // load_svg_bytes_with_size stamps `source_size` with the SVG's NATIVE
         // size (e.g. 4000x3000); egui's `fit_to_original_size` then displays
         // the small rendered bitmap upscaled to native -> huge AND blurry.
         // Override with the actual rendered size so display == raster (1:1,
         // crisp, and exactly the height the README's `height` attr asked for).
+        let mut image = egui_extras::image::load_svg_bytes_with_size(bytes, hint, options)?;
         image.source_size = egui::Vec2::new(
             image.size[0] as f32,
             image.size[1] as f32,
         );
-        clamp_texture_size(image, max_texture_side)
+        image
     } else {
         let decoded = image::load_from_memory(bytes).map_err(|e| format!("decode failed: {e}"))?;
         let mut rgba = decoded.to_rgba8();
@@ -167,34 +173,9 @@ fn decode_image(
             &rgba,
         )
     };
+    // Single exit clamp (坑 5): egui asserts texture sides ≤ max_texture_side;
+    // oversized images PANIC, so every raster passes through exactly once.
     Ok(Arc::new(clamp_texture_size(image, max_texture_side)))
-}
-
-/// egui asserts texture sides ≤ max_texture_side (2048 on glow); oversized
-/// images PANIC, so every raster passes through this clamp (坑 5).
-fn clamp_texture_size(mut image: egui::ColorImage, max_side: usize) -> egui::ColorImage {
-    let [w, h] = image.size;
-    let max = w.max(h);
-    if max <= max_side {
-        return image;
-    }
-    let scale = max_side as f32 / max as f32;
-    let new_w = ((w as f32) * scale).round().max(1.0) as u32;
-    let new_h = ((h as f32) * scale).round().max(1.0) as u32;
-    // ColorImage.pixels is Vec<Color32>; flatten to RGBA bytes for `image`.
-    let mut rgba_bytes = Vec::with_capacity(image.pixels.len() * 4);
-    for c in &image.pixels {
-        rgba_bytes.extend_from_slice(&[c.r(), c.g(), c.b(), c.a()]);
-    }
-    let rgba =
-        image::RgbaImage::from_raw(w as u32, h as u32, rgba_bytes)
-            .expect("pixel buffer size matches dimensions");
-    let resized = image::DynamicImage::ImageRgba8(rgba)
-        .resize_exact(new_w, new_h, image::imageops::FilterType::Triangle);
-    egui::ColorImage::from_rgba_unmultiplied(
-        [new_w as usize, new_h as usize],
-        &resized.to_rgba8(),
-    )
 }
 
 fn fetch_and_decode(
@@ -203,38 +184,7 @@ fn fetch_and_decode(
     timeout: Duration,
     max_texture_side: usize,
 ) -> Rasterized {
-    let bytes = if let Some(path) = uri.strip_prefix("file://") {
-        // Drop any #fragment (height hint) before touching the filesystem.
-        let clean = path
-            .split('#')
-            .next()
-            .unwrap_or(path)
-            .trim_start_matches('/');
-        std::fs::read(clean).map_err(|e| format!("read failed: {e}"))?
-    } else {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(timeout))
-            .build()
-            .into();
-        let mut response = agent
-            .get(uri)
-            .call()
-            .map_err(|e| format!("download failed: {e}"))?;
-        let status = response.status().as_u16();
-        if status >= 400 {
-            return Err(format!("download failed: HTTP {status}"));
-        }
-        let bytes = {
-            use std::io::Read as _;
-            let mut reader = response.body_mut().as_reader();
-            let mut buf = Vec::new();
-            reader
-                .read_to_end(&mut buf)
-                .map_err(|e| format!("read body failed: {e}"))?;
-            buf
-        };
-        bytes
-    };
+    let bytes = fetch_bytes(uri, timeout)?;
     decode_image(uri, &bytes, &options, max_texture_side)
 }
 
@@ -331,39 +281,7 @@ impl PreviewImageLoader {
 /// Read + decode all frames of a gif file (local or remote).
 fn decode_gif(uri: &str, timeout: Duration) -> Result<Arc<GifFrames>, String> {
     use image::AnimationDecoder as _;
-    let bytes = if let Some(path) = uri.strip_prefix("file://") {
-        let clean = path
-            .split('#')
-            .next()
-            .unwrap_or(path)
-            .trim_start_matches('/');
-        std::fs::read(clean).map_err(|e| format!("read failed: {e}"))?
-    } else {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(timeout))
-            .build()
-            .into();
-        let mut response = agent
-            .get(uri)
-            .call()
-            .map_err(|e| format!("download failed: {e}"))?;
-        if response.status().as_u16() >= 400 {
-            return Err(format!(
-                "download failed: HTTP {}",
-                response.status().as_u16()
-            ));
-        }
-        let bytes = {
-            use std::io::Read as _;
-            let mut reader = response.body_mut().as_reader();
-            let mut buf = Vec::new();
-            reader
-                .read_to_end(&mut buf)
-                .map_err(|e| format!("read body failed: {e}"))?;
-            buf
-        };
-        bytes
-    };
+    let bytes = fetch_bytes(uri, timeout)?;
 
     let decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(&bytes))
         .map_err(|e| format!("gif decode: {e}"))?;
@@ -516,122 +434,58 @@ mod giant_svg_tests {
         let options = raster_options();
         assert!(usvg_045::Tree::from_data(svg.as_bytes(), &options).is_err());
     }
-}
 
-#[cfg(test)]
-mod height_branch_probe {
-    use super::*;
-
-    /// Reproduce the Height-hint path with the actual failing file.
+    /// The texture clamp scales the longest side down to the limit exactly.
     #[test]
-    fn probe_height_branch_with_real_file() {
-        let path = std::path::Path::new(r"G:\back\share\sparrow\里程碑备份\sparrow\data\records\final_best_trousers.svg");
-        let Ok(bytes) = std::fs::read(path) else { return };
-        let options = raster_options();
-        let result = decode_image(
-            "file:///G:/x/final_best_trousers.svg#h=200",
-            &bytes,
-            &options,
-            2048,
-        );
-        match result {
-            Ok(img) => println!("OK size {:?}", img.size),
-            Err(e) => println!("ERR: {e}"),
-        }
+    fn clamp_texture_size_keeps_aspect_within_the_limit() {
+        let img = egui::ColorImage::from_rgba_unmultiplied([4000, 3000], &[10u8; 4].repeat(4000 * 3000));
+        let clamped = clamp_texture_size(img, 2048);
+        let [w, h] = clamped.size;
+        assert!(w <= 2048 && h <= 2048, "clamped: {w}x{h}");
+        let ratio = w as f32 / h as f32;
+        assert!((ratio - 4.0 / 3.0).abs() < 0.05, "aspect kept: {ratio}");
+        // Within the limit the image passes through unchanged.
+        let small = egui::ColorImage::from_rgba_unmultiplied([10, 20], &[7u8; 4].repeat(200));
+        assert_eq!(clamp_texture_size(small, 2048).size, [10, 20]);
     }
-}
 
-#[cfg(test)]
-mod gif_probe {
-    use eframe::egui::load::{ImagePoll, SizeHint};
-
+    /// URI claiming: file/http(s) image extensions are claimed (fragments and
+    /// queries tolerated), anything else is left to egui_extras' built-ins.
     #[test]
-    fn probe_builtin_gif_loader_with_real_demo_gif() {
-        let path = std::path::Path::new(r"G:\back\share\sparrow\里程碑备份\sparrow\data\demo.gif");
-        let Ok(bytes) = std::fs::read(path) else { return };
-        let ctx = eframe::egui::Context::default();
-        egui_extras::install_image_loaders(&ctx);
-        let uri = "file:///G:/back/share/sparrow/里程碑备份/sparrow/data/demo.gif";
-        for _ in 0..10 {
-            match ctx.try_load_image(uri, SizeHint::default()) {
-                Ok(ImagePoll::Ready { image }) => {
-                    println!("READY size {:?}", image.size);
-                    return;
-                }
-                Ok(ImagePoll::Pending { .. }) => std::thread::sleep(std::time::Duration::from_millis(100)),
-                Err(e) => {
-                    println!("ERR {e:?}");
-                    return;
-                }
-            }
-        }
-        println!("STILL PENDING after 1s");
+    fn should_claim_image_uris_only() {
+        assert!(should_claim("file:///C:/x/a.png"));
+        assert!(should_claim("file:///C:/x/a.svg#h=200"));
+        assert!(should_claim("https://example.com/b.gif?q=1"));
+        assert!(should_claim("http://example.com/c.jpg"));
+        assert!(!should_claim("file:///C:/x/notes.txt"));
+        assert!(!should_claim("https://example.com/page.html"));
+        assert!(!should_claim("bytes://mermaid-abc.svg"));
     }
-}
 
-#[cfg(test)]
-mod gif_in_app_probe {
-    use eframe::egui::load::{ImagePoll, SizeHint};
-
-    /// Mirror the app exactly: install built-ins, then our loader last,
-    /// poll the gif URI like egui::Image does.
+    /// `fetch_bytes` reads local `file://` URIs and strips the `#h=` height
+    /// fragment before touching the filesystem (unique temp file per run).
+    /// (Windows-only path semantics: the leading `/` of `file:///C:/…` is
+    /// trimmed and forward slashes are accepted by `fs::read`.)
     #[test]
-    fn probe_gif_through_full_loader_chain() {
-        let path = std::path::Path::new(r"G:\back\share\sparrow\里程碑备份\sparrow\data\demo.gif");
-        let Ok(bytes) = std::fs::read(path) else { return };
-        let ctx = eframe::egui::Context::default();
-        egui_extras::install_image_loaders(&ctx);
-        super::PreviewImageLoader::install(&ctx);
-        let uri = "file:///G:/back/share/sparrow/里程碑备份/sparrow/data/demo.gif";
-        ctx.include_bytes(uri.to_string(), bytes);
-        for frame in 0..30 {
-            match ctx.try_load_image(uri, SizeHint::default()) {
-                Ok(ImagePoll::Ready { image }) => {
-                    println!("READY frame{frame} size {:?}", image.size);
-                    return;
-                }
-                Ok(ImagePoll::Pending { .. }) => {
-                    println!("frame{frame}: pending");
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                }
-                Err(e) => {
-                    println!("ERR frame{frame}: {e:?}");
-                    return;
-                }
-            }
-        }
-        println!("NEVER READY");
-    }
-}
-
-#[cfg(test)]
-mod xlsx_load_probe {
-    #[test]
-    fn probe_load_real_xlsx() {
-        let path = std::path::Path::new(r"E:\doc\周报\周报-陆升鹏2026.11.20.xlsx");
-        let start = std::time::Instant::now();
-        let result = crate::ui::preview_panel::xlsx_preview::load_sheet(path, 0);
-        match result {
-            Ok(data) => println!(
-                "OK rows={} max_cols={} total={}x{} names={:?} elapsed={:?}",
-                data.rows.len(), data.max_cols, data.total_rows, data.total_cols,
-                data.sheet_names, start.elapsed()
-            ),
-            Err(e) => println!("ERR {e} elapsed={:?}", start.elapsed()),
-        }
-    }
-}
-
-#[cfg(test)]
-mod zoom_store_probe {
-    #[test]
-    fn probe_zoom_store_roundtrip() {
-        let z = crate::ui::preview_panel::xlsx_preview::zoom_store_probe_helpers::load_zoom_default();
-        println!("initial zoom: {z}");
-        crate::ui::preview_panel::xlsx_preview::zoom_store_probe_helpers::save_zoom(1.75);
-        let z2 = crate::ui::preview_panel::xlsx_preview::zoom_store_probe_helpers::load_zoom_default();
-        println!("after save 1.75 -> {z2}");
-        assert!((z2 - 1.75).abs() < 0.001);
-        crate::ui::preview_panel::xlsx_preview::zoom_store_probe_helpers::save_zoom(z);
+    fn fetch_bytes_reads_file_uri_and_strips_fragment() {
+        let dir = std::env::temp_dir().join(format!(
+            "mtt-fetch-test-{}-{}",
+            line!(),
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pic.png");
+        std::fs::write(&path, b"PNGDATA").unwrap();
+        let uri = format!("file:///{}/pic.png#h=200", dir.display().to_string().replace('\\', "/"));
+        let bytes = match fetch_bytes(&uri, timeout()) {
+            Ok(b) => b,
+            Err(e) => panic!("file fetch must succeed: {e} (uri={uri})"),
+        };
+        assert_eq!(bytes, b"PNGDATA");
+        // Missing files surface the original "read failed: …" error text.
+        let missing = format!("file:///{}/nope.png", dir.display().to_string().replace('\\', "/"));
+        let err = fetch_bytes(&missing, timeout()).unwrap_err();
+        assert!(err.starts_with("read failed:"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

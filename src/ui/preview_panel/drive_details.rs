@@ -3,6 +3,8 @@ use eframe::egui;
 use mtt_search_protocol::{DriveHealthState, DriveRotation};
 use rust_i18n::t;
 
+use super::file_info_table::detail_row;
+
 pub(super) fn render_drive_details(
     ui: &mut egui::Ui,
     file: &FileEntry,
@@ -118,16 +120,11 @@ fn add_health_alert_detail(
     value: String,
     state: &DriveHealthState,
 ) {
-    ui.horizontal_top(|ui| {
-        ui.add_sized(
-            egui::vec2(110.0, 0.0),
-            egui::Label::new(egui::RichText::new(label).color(ui.visuals().weak_text_color())),
-        );
+    detail_row(ui, label, |ui| {
         ui.add(egui::Label::new(value).wrap());
         let (badge_rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
         crate::ui::drive_health_badge::paint_health_badge_in_rect(ui.painter(), badge_rect, state);
     });
-    ui.add_space(4.0);
 }
 
 fn add_optional_detail(
@@ -179,11 +176,92 @@ fn format_u128_size(bytes: u128) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::format_u128_size;
+    use super::{format_u128_size, health_text, transfer_mode};
+    use mtt_search_protocol::{DriveHealthSnapshot, DriveHealthState};
+    use rust_i18n::t;
+
+    fn snapshot(current: Option<&str>, max: Option<&str>) -> DriveHealthSnapshot {
+        DriveHealthSnapshot {
+            drive_letter: 'C',
+            physical_disk_number: 0,
+            model: None,
+            serial_number: None,
+            firmware_revision: None,
+            interface: None,
+            temperature_celsius: None,
+            life_remaining_percent: None,
+            total_host_reads_bytes: None,
+            total_host_writes_bytes: None,
+            power_cycle_count: None,
+            power_on_hours: None,
+            rotation: mtt_search_protocol::DriveRotation::Unknown,
+            current_transfer_mode: current.map(str::to_string),
+            max_transfer_mode: max.map(str::to_string),
+            standard: None,
+            features: Vec::new(),
+            health_state: DriveHealthState::Good,
+            smart_available: true,
+        }
+    }
 
     #[test]
     fn formats_large_drive_counters_without_u64_truncation() {
         assert_eq!(format_u128_size(1024u128.pow(5)), "1.00 PB");
         assert_eq!(format_u128_size(512), "512 bytes");
+    }
+
+    #[test]
+    fn transfer_mode_combines_current_and_max() {
+        assert_eq!(
+            transfer_mode(&snapshot(Some("SATA/600 | 6.0 Gb/s"), Some("SATA/600 | 6.0 Gb/s"))),
+            Some("SATA/600 | 6.0 Gb/s | SATA/600 | 6.0 Gb/s".to_string())
+        );
+    }
+
+    #[test]
+    fn transfer_mode_current_only() {
+        assert_eq!(
+            transfer_mode(&snapshot(Some("Gen3x4"), None)),
+            Some("Gen3x4".to_string())
+        );
+    }
+
+    #[test]
+    fn transfer_mode_max_only() {
+        assert_eq!(
+            transfer_mode(&snapshot(None, Some("PCIe 4.0 x4"))),
+            Some("PCIe 4.0 x4".to_string())
+        );
+    }
+
+    #[test]
+    fn transfer_mode_none_when_both_missing() {
+        assert_eq!(transfer_mode(&snapshot(None, None)), None);
+    }
+
+    #[test]
+    fn transfer_mode_ignores_empty_single_value() {
+        assert_eq!(transfer_mode(&snapshot(Some(""), None)), None);
+        assert_eq!(transfer_mode(&snapshot(None, Some(""))), None);
+    }
+
+    #[test]
+    fn health_text_maps_every_state() {
+        assert_eq!(
+            health_text(DriveHealthState::Good),
+            t!("file_info.health_good").to_string()
+        );
+        assert_eq!(
+            health_text(DriveHealthState::Warning),
+            t!("file_info.health_warning").to_string()
+        );
+        assert_eq!(
+            health_text(DriveHealthState::Critical),
+            t!("file_info.health_critical").to_string()
+        );
+        assert_eq!(
+            health_text(DriveHealthState::Unknown),
+            t!("file_info.health_unknown").to_string()
+        );
     }
 }

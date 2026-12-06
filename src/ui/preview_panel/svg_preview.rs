@@ -3,12 +3,14 @@
 //! runs on a background thread; the result is cached per path.
 
 use std::path::Path as StdPath;
-use std::sync::mpsc::{channel, Receiver, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use eframe::egui;
 
-/// Rasterize target: render at 2脳 the displayed width for crispness, capped
+use super::async_job::{JobPoll, PanelJob};
+use super::layout::ERROR_COLOR;
+
+/// Rasterize target: render at 2× the displayed width for crispness, capped
 /// like image_viewer to guard against pathological viewBox values.
 const TARGET_WIDTH: f32 = 1024.0;
 const MAX_RENDER_SIDE: u32 = 4096;
@@ -20,21 +22,14 @@ pub fn is_svg_previewable(ext: &str) -> bool {
 #[derive(Default, Clone)]
 struct SvgPanelState {
     tex: Option<egui::TextureHandle>,
-    in_flight: Option<Arc<Mutex<Option<Receiver<Result<Arc<egui::ColorImage>, String>>>>>>,
+    job: PanelJob<Arc<egui::ColorImage>>,
     failed: Option<String>,
 }
 
 fn request_render(state: &mut SvgPanelState, path: &StdPath) {
     let path_buf = path.to_path_buf();
-    let (tx, rx) = channel();
-    state.in_flight = Some(Arc::new(Mutex::new(Some(rx))));
     state.failed = None;
-    std::thread::Builder::new()
-        .name("svg-preview".into())
-        .spawn(move || {
-            let _ = tx.send(rasterize(&path_buf));
-        })
-        .ok();
+    state.job.spawn("svg-preview", "SVG", move || rasterize(&path_buf));
 }
 
 fn rasterize(path: &StdPath) -> Result<Arc<egui::ColorImage>, String> {
@@ -46,7 +41,7 @@ fn rasterize(path: &StdPath) -> Result<Arc<egui::ColorImage>, String> {
     let base_w = size.width().max(1.0);
     let base_h = size.height().max(1.0);
 
-    // Fit to TARGET_WIDTH, never upscale small SVGs beyond 2脳, cap the side.
+    // Fit to TARGET_WIDTH, never upscale small SVGs beyond 2×, cap the side.
     let target_w = (TARGET_WIDTH.min(base_w * 2.0)).max(64.0);
     let scale = (target_w / base_w).min(MAX_RENDER_SIDE as f32 / base_w.max(base_h));
     let scale = scale.min(4.0);
@@ -62,7 +57,7 @@ fn rasterize(path: &StdPath) -> Result<Arc<egui::ColorImage>, String> {
     );
     resvg::render(&tree, transform, &mut pixmap.as_mut());
 
-    // Premultiplied RGBA (tiny_skia) 鈫?straight RGBA.
+    // Premultiplied RGBA (tiny_skia) → straight RGBA.
     let mut rgba = Vec::with_capacity(pixmap.data().len());
     for px in pixmap.data().chunks_exact(4) {
         let a = px[3] as u32;
@@ -80,41 +75,25 @@ pub fn render_svg_preview(ui: &mut egui::Ui, ctx: &egui::Context, path: &StdPath
     let mut state: SvgPanelState = ctx.data_mut(|d| d.get_temp(id).unwrap_or_default());
 
     // Harvest finished renders.
-    let rx = state.in_flight.as_ref().and_then(|slot| slot.lock().ok().and_then(|mut g| g.take()));
-    if let Some(rx) = rx {
-        match rx.try_recv() {
-            Ok(Ok(image)) => {
-                let tex = ctx.load_texture("svg_preview", (*image).clone(), egui::TextureOptions::LINEAR);
-                state.tex = Some(tex);
-                state.in_flight = None;
-                state.failed = None;
-            }
-            Ok(Err(err)) => {
-                state.failed = Some(err);
-                state.in_flight = None;
-            }
-            Err(TryRecvError::Empty) => {
-                if let Some(slot) = &state.in_flight {
-                    if let Ok(mut g) = slot.lock() {
-                        *g = Some(rx);
-                    }
-                }
-                ctx.request_repaint_after(std::time::Duration::from_millis(50));
-            }
-            Err(TryRecvError::Disconnected) => {
-                state.failed = Some("SVG render worker died".into());
-                state.in_flight = None;
-            }
+    match state.job.poll(ctx) {
+        JobPoll::Ready(image) => {
+            let tex = ctx.load_texture("svg_preview", (*image).clone(), egui::TextureOptions::LINEAR);
+            state.tex = Some(tex);
+            state.failed = None;
         }
+        JobPoll::Failed(err) => {
+            state.failed = Some(err);
+        }
+        JobPoll::Pending => {}
     }
 
-    if state.tex.is_none() && state.in_flight.is_none() && state.failed.is_none() {
+    if state.tex.is_none() && !state.job.is_busy() && state.failed.is_none() {
         request_render(&mut state, path);
     }
 
     ui.vertical_centered(|ui| {
         if let Some(err) = &state.failed {
-            ui.colored_label(egui::Color32::from_rgb(232, 17, 35), err);
+            ui.colored_label(ERROR_COLOR, err);
         } else if let Some(tex) = &state.tex {
             egui::Frame::NONE
                 .fill(egui::Color32::WHITE)
@@ -137,16 +116,3 @@ pub fn render_svg_preview(ui: &mut egui::Ui, ctx: &egui::Context, path: &StdPath
     ctx.data_mut(|d| d.insert_temp(id, state));
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn rasterize_simple_svg() {
-        let dir = std::env::temp_dir().join("svg_preview_probe.svg");
-        std::fs::write(&dir, r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100" fill="red"/></svg>"#).unwrap();
-        match super::rasterize(&dir) {
-            Ok(img) => println!("OK size {:?}", img.size),
-            Err(e) => println!("ERR {e}"),
-        }
-        let _ = std::fs::remove_file(&dir);
-    }
-}

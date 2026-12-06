@@ -108,12 +108,8 @@ pub(super) fn render_preview_panel_layout(
                                 });
 
                             // Detect tag view for custom preview behavior
-                            let is_tag_view = crate::domain::special_paths::tag_id_from_view_path(&file.path.to_string_lossy()).is_some();
-                            let tag_id = if is_tag_view {
-                                crate::domain::special_paths::tag_id_from_view_path(&file.path.to_string_lossy())
-                            } else {
-                                None
-                            };
+                            let tag_id = crate::domain::special_paths::tag_id_from_view_path(&file.path.to_string_lossy());
+                            let is_tag_view = tag_id.is_some();
 
                             let (folder_summary, is_folder_size_loading, is_folder_size_failed) = if is_tag_view {
                                 // Tag view: skip folder_size_state, use pre-computed tag counts
@@ -183,7 +179,7 @@ pub(super) fn render_preview_panel_layout(
                                 None
                             };
 
-// Resolution guard for preview panel: accept textures that are
+                            // Resolution guard for preview panel: accept textures that are
                             // large enough for the detail panel, OR that are the best available
                             // when we've already attempted the required quality bucket (some
                             // video thumbnails can't be extracted at higher resolutions).

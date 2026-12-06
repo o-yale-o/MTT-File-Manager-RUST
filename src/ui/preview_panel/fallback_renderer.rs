@@ -2,6 +2,10 @@ use crate::domain::file_entry::{FileEntry, IconSize};
 use crate::domain::special_paths::{COMPUTER_VIEW_ID, RECYCLE_BIN_VIEW_ID};
 use crate::ui::icon_loader::IconLoader;
 use crate::ui::preview_panel::actions::PreviewPanelAction;
+use crate::ui::preview_panel::layout::launch_allowed;
+use crate::ui::preview_panel::viewer_launch::{
+    classify_launch, draw_search_overlay, open_viewer, LaunchKind,
+};
 use crate::ui::svg_icons::SvgIconManager;
 use eframe::egui;
 use rust_i18n::t;
@@ -114,7 +118,7 @@ pub fn render_fallback(
     is_folder_preview_loading: bool,
     tag_color: Option<egui::Color32>,
 ) -> Option<PreviewPanelAction> {
-    let mut val_action = None;
+    let mut action = None;
     // Folder, Drive, or File without Thumbnail
     let max_w: f32 = ui.available_width() - 40.0;
     let icon_size: f32 = (120.0f32).min(max_w);
@@ -153,7 +157,7 @@ pub fn render_fallback(
                 {
                     if paint_analyze_button(ui, svg_manager, icon_rect, letter.to_ascii_uppercase())
                     {
-                        val_action = Some(PreviewPanelAction::AnalyzeDrive(
+                        action = Some(PreviewPanelAction::AnalyzeDrive(
                             letter.to_ascii_uppercase(),
                         ));
                     }
@@ -225,7 +229,7 @@ pub fn render_fallback(
             } else {
                 if !is_folder_preview_loading {
                     // Trigger loading
-                    val_action = Some(PreviewPanelAction::LoadFolderPreview(file.path.clone()));
+                    action = Some(PreviewPanelAction::LoadFolderPreview(file.path.clone()));
                 }
                 // Show folder icon while preview loads or triggers
                 if let Some(icon) = item_icon_loader.folder_icon() {
@@ -237,9 +241,9 @@ pub fn render_fallback(
             }
         }
     } else {
-        // IS FILE (or Archive)
-        // Force is_folder=false for archives to get the archive icon
-        let treat_as_folder = file.is_dir && !file.is_archive();
+        // IS FILE (or Archive). This branch is only reached when
+        // `file.is_dir && !file.is_archive()` was false, so the folder hint
+        // to the icon loader is always false here.
         let is_virtual_archive_path = crate::domain::file_entry::is_path_inside_archive(&file.path);
 
         // First try non-blocking: returns cached Jumbo icon if available.
@@ -248,7 +252,7 @@ pub fn render_fallback(
                 ui.ctx(),
                 &file.path,
                 IconSize::Jumbo,
-                treat_as_folder,
+                false,
                 false, // never block the UI thread
             )
             .or_else(|| {
@@ -260,7 +264,7 @@ pub fn render_fallback(
                     ui.ctx(),
                     &file.path,
                     IconSize::Large,
-                    treat_as_folder,
+                    false,
                     false,
                 )
             });
@@ -272,76 +276,25 @@ pub fn render_fallback(
 
             // PDF/Image overlay for fallback icons
             let extension = file.path.extension().and_then(|e| e.to_str()).unwrap_or("");
-            let is_pdf = extension.eq_ignore_ascii_case("pdf");
-            let is_docx = crate::docx_viewer::is_docx_extension(extension);
-            let is_xlsx = crate::xlsx_viewer::is_xlsx_extension(extension);
-            let is_image = crate::infrastructure::windows::is_image_extension(extension);
-            let is_text = crate::text_viewer::is_text_extension(extension);
-            if !is_virtual_archive_path && (is_pdf || is_docx || is_xlsx || is_image || is_text) {
+            let launch_kind = classify_launch(extension);
+            if let Some(kind) = launch_kind.filter(|_| launch_allowed(&file.path)) {
                 let media_rect = image_resp.rect;
-                let hover_pos = ui.input(|i| i.pointer.hover_pos());
-                let is_hovered = hover_pos.is_some_and(|pos| media_rect.contains(pos));
-
-                if is_hovered {
-                    let center_size = 48.0;
-                    let center_rect = egui::Rect::from_center_size(
-                        media_rect.center(),
-                        egui::vec2(center_size, center_size),
-                    );
-
-                    ui.painter().rect_filled(
-                        center_rect,
-                        center_size / 2.0,
-                        egui::Color32::from_black_alpha(100),
-                    );
-
-                    if let Some(tex_lupa) =
-                        svg_manager.get_icon(ui.ctx(), "search", 96, [255, 255, 255, 255])
-                    {
-                        ui.painter().image(
-                            tex_lupa.id(),
-                            center_rect.shrink(10.0),
-                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                            egui::Color32::WHITE,
-                        );
-                    } else {
-                        ui.painter().text(
-                            center_rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            "🔍",
-                            egui::FontId::proportional(24.0),
-                            egui::Color32::WHITE,
-                        );
-                    }
+                if ui.rect_contains_pointer(media_rect) {
+                    draw_search_overlay(ui, media_rect, svg_manager, "🔍");
                 }
-                // Click area = entire thumbnail
+                // Click area = entire thumbnail. The id keeps the historical
+                // per-kind strings (image and text share the image id).
+                let overlay_id = match kind {
+                    LaunchKind::Pdf => "pdf_fallback_overlay",
+                    LaunchKind::Docx => "docx_fallback_overlay",
+                    LaunchKind::Xlsx => "xlsx_fallback_overlay",
+                    _ => "image_fallback_overlay",
+                };
                 if ui
-                    .interact(
-                        media_rect,
-                        egui::Id::new(if is_pdf {
-                            "pdf_fallback_overlay"
-                        } else if is_docx {
-                            "docx_fallback_overlay"
-                        } else if is_xlsx {
-                            "xlsx_fallback_overlay"
-                        } else {
-                            "image_fallback_overlay"
-                        }),
-                        egui::Sense::click(),
-                    )
+                    .interact(media_rect, egui::Id::new(overlay_id), egui::Sense::click())
                     .clicked()
                 {
-                    if is_pdf {
-                        crate::pdf_viewer::open_pdf_viewer(file.path.clone());
-                    } else if is_docx {
-                        crate::docx_viewer::open_docx_viewer(file.path.clone());
-                    } else if is_xlsx {
-                        crate::xlsx_viewer::open_xlsx_viewer(file.path.clone());
-                    } else if is_image {
-                        crate::image_viewer::open_image_viewer(file.path.clone());
-                    } else if is_text {
-                        crate::text_viewer::open_text_viewer(file.path.clone());
-                    }
+                    open_viewer(kind, &file.path);
                 }
             }
         } else {
@@ -351,5 +304,5 @@ pub fn render_fallback(
             );
         }
     }
-    val_action
+    action
 }

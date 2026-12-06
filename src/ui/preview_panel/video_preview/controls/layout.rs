@@ -2,6 +2,9 @@
 const BASIC_FIXED_WIDTH: f32 = 3.0 * 26.0 + 8.0;
 const VOLUME_SLIDER_WIDTH: f32 = 70.0;
 
+/// Height of the video control bar (fullscreen surface and detached window).
+pub(crate) const CONTROL_BAR_HEIGHT: f32 = 75.0;
+
 pub(super) fn docked_volume_slider_width(width: f32, spacing: f32) -> f32 {
     (width - BASIC_FIXED_WIDTH - 6.0 * spacing).clamp(0.0, VOLUME_SLIDER_WIDTH)
 }

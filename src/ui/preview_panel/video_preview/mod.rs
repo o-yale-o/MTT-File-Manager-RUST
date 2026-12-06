@@ -1,7 +1,12 @@
 pub mod controls;
 pub mod detached;
-pub mod docked;
-pub mod fullscreen;
+pub(crate) mod docked;
+pub(crate) mod fullscreen;
+pub(crate) mod fullscreen_transition;
+pub(crate) mod playback_surface;
+pub(crate) mod shortcuts;
+pub(crate) mod snapshot;
+pub(crate) mod window_geometry;
 
 use crate::domain::file_entry::FileEntry;
 use crate::ui::components::MediaPreview;
@@ -9,6 +14,7 @@ use crate::ui::preview_panel::actions::{PreviewPanelAction, PREVIEW_MAX_HEIGHT};
 use crate::ui::preview_panel::video_preview::detached::render_detached_video;
 use crate::ui::preview_panel::video_preview::docked::render_docked_video;
 use crate::ui::preview_panel::video_preview::fullscreen::render_fullscreen_video;
+use crate::ui::preview_panel::video_preview::snapshot::PlaybackSnapshot;
 use crate::ui::svg_icons::SvgIconManager;
 use eframe::egui;
 
@@ -125,12 +131,12 @@ pub fn render_video_preview(
     texture: Option<&egui::TextureHandle>,
 ) -> Option<PreviewPanelAction> {
     let mut action = None;
-    let video_state = preview.get_video_state();
-    let is_playing = video_state.as_ref().map(|s| s.is_playing).unwrap_or(false);
-    let current_time = video_state.as_ref().map(|s| s.current_time).unwrap_or(0.0);
-    let duration = video_state.as_ref().map(|s| s.duration).unwrap_or(0.0);
-    let volume = video_state.as_ref().map(|s| s.volume).unwrap_or(1.0);
-    let is_muted = video_state.as_ref().map(|s| s.is_muted).unwrap_or(false);
+    let snapshot = PlaybackSnapshot::from(&*preview);
+    let is_playing = snapshot.is_playing;
+    let current_time = snapshot.current_time;
+    let duration = snapshot.duration;
+    let volume = snapshot.volume;
+    let is_muted = snapshot.is_muted;
 
     let max_preview_width = ui.available_width() - 16.0;
 

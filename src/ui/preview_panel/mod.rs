@@ -1,5 +1,9 @@
 pub mod actions;
+mod async_job;
 mod drive_details;
+mod kind;
+mod layout;
+mod pager;
 pub mod fallback_renderer;
 pub mod file_info_table;
 pub mod image_preview;
@@ -8,6 +12,7 @@ pub mod docx_preview;
 pub mod pdf_preview;
 pub mod remote_svg_loader;
 pub mod svg_preview;
+mod viewer_launch;
 pub mod xlsx_preview;
 pub mod text_preview;
 mod fold;
@@ -26,6 +31,7 @@ pub use actions::{PreviewPanelAction, PREVIEW_MAX_HEIGHT};
 use fallback_renderer::render_fallback;
 use file_info_table::render_file_info_table;
 use image_preview::{render_gif_preview, render_texture_with_overlay};
+use kind::{classify_preview, PreviewKind};
 use video_preview::{render_media_launcher, render_video_preview};
 
 #[allow(clippy::too_many_arguments)]
@@ -86,7 +92,7 @@ pub fn render_preview_panel(
             if let Some(tex) = svg_manager.get_icon(ui.ctx(), "copy", 128, [180, 180, 180, 255]) {
                 ui.add(egui::Image::new(&tex).max_size(egui::vec2(128.0, 128.0)));
             } else {
-                ui.label(egui::RichText::new("馃摎").size(64.0));
+                ui.label(egui::RichText::new("📄").size(64.0));
             }
 
             ui.add_space(20.0);
@@ -102,22 +108,22 @@ pub fn render_preview_panel(
             let mut total_size_text =
                 crate::infrastructure::windows::format_size(multi_selection_size.total_size);
             if multi_selection_size.pending_folders > 0 {
-                total_size_text = format!(
-                    "{total_size_text} ({})",
-                    rust_i18n::t!("file_info.calculating")
+                total_size_text = selection_size_text(
+                    &total_size_text,
+                    rust_i18n::t!("file_info.calculating"),
                 );
                 ui.spinner();
             }
             if multi_selection_size.unavailable_items > 0 {
-                total_size_text = format!(
-                    "{total_size_text} ({})",
-                    rust_i18n::t!("file_info.unavailable")
+                total_size_text = selection_size_text(
+                    &total_size_text,
+                    rust_i18n::t!("file_info.unavailable"),
                 );
             }
             if multi_selection_size.suspended_folders > 0 {
-                total_size_text = format!(
-                    "{total_size_text} ({})",
-                    rust_i18n::t!("file_info.size_suspended_deletion")
+                total_size_text = selection_size_text(
+                    &total_size_text,
+                    rust_i18n::t!("file_info.size_suspended_deletion"),
                 );
             }
             ui.label(
@@ -136,55 +142,52 @@ pub fn render_preview_panel(
     }
 
     // Extension used by the preview branches below. Dotfiles like
-    // `.gitignore` have no `extension()` in Rust 鈥?use the whole name after
+    // `.gitignore` have no `extension()` in Rust — use the whole name after
     // the leading dot so they still route to the right preview.
     let text_ext = preview_ext(&file.path);
-    // === PDF PREVIEW (Win11-style inline page + pager) ===
-    if !file.is_dir && pdf_preview::is_pdf_previewable(&text_ext) {
-        let ctx = ui.ctx().clone();
-        pdf_preview::render_pdf_preview(ui, &ctx, &file.path);
-        return action;
-    }
-
-    // === DOCX PREVIEW (BetterOffice raster, page pager) ===
-    if !file.is_dir && docx_preview::is_docx_previewable(&text_ext) {
-        let ctx = ui.ctx().clone();
-        docx_preview::render_docx_preview(ui, &ctx, &file.path);
-        return action;
-    }
-
-    // === XLSX PREVIEW (BetterOffice sheet raster + sheet switcher) ===
-    if !file.is_dir && xlsx_preview::is_xlsx_previewable(&text_ext) {
-        let ctx = ui.ctx().clone();
-        xlsx_preview::render_xlsx_preview(ui, &ctx, &file.path);
-        return action;
-    }
-
-    // === MARKDOWN PREVIEW (rich rendering, egui_commonmark) ===
-    if !file.is_dir && markdown_preview::is_markdown_previewable(&text_ext) {
-        markdown_preview::render_markdown_preview(ui, &file.path);
-        return action;
-    }
-
-    // === SVG GRAPHIC PREVIEW (resvg raster, MadEdit-style) ===
-    if !file.is_dir && svg_preview::is_svg_previewable(&text_ext) {
-        let ctx = ui.ctx().clone();
-        svg_preview::render_svg_preview(ui, &ctx, &file.path);
-        return action;
-    }
-
-    // === TEXT PREVIEW (read-only, Win11-Explorer style) ===
-    if !file.is_dir && text_preview::is_text_previewable(&text_ext) {
-        text_preview::render_text_preview(ui, &file.path);
-        return action;
-    }
-
-    // Unknown extension: classify by CONTENT (8 KB sample, cached per
-    // path+mtime+size). Text-capable files with non-standard names still get
-    // their text preview; real binaries keep the info fallback.
-    if !file.is_dir && text_kind::content_looks_like_text(&file.path) {
-        text_preview::render_text_preview(ui, &file.path);
-        return action;
+    // Classify (pure, no I/O) and route with a single match. The historical
+    // first-match order is preserved: pdf → docx → xlsx → markdown → svg →
+    // text → content sniff.
+    match classify_preview(file, &text_ext) {
+        PreviewKind::Pdf => {
+            let ctx = ui.ctx().clone();
+            pdf_preview::render_pdf_preview(ui, &ctx, &file.path);
+            return action;
+        }
+        PreviewKind::Docx => {
+            let ctx = ui.ctx().clone();
+            docx_preview::render_docx_preview(ui, &ctx, &file.path);
+            return action;
+        }
+        // XLSX: calamine reads the cells, a native egui table renders them.
+        PreviewKind::Xlsx => {
+            let ctx = ui.ctx().clone();
+            xlsx_preview::render_xlsx_preview(ui, &ctx, &file.path);
+            return action;
+        }
+        PreviewKind::Markdown => {
+            markdown_preview::render_markdown_preview(ui, &file.path);
+            return action;
+        }
+        PreviewKind::Svg => {
+            let ctx = ui.ctx().clone();
+            svg_preview::render_svg_preview(ui, &ctx, &file.path);
+            return action;
+        }
+        PreviewKind::Text => {
+            text_preview::render_text_preview(ui, &file.path);
+            return action;
+        }
+        // Unknown extension: classify by CONTENT (8 KB sample, cached per
+        // path+mtime+size). The sniff stays lazy — it only runs when every
+        // extension-based branch above missed. Text-capable files with
+        // non-standard names still get their text preview; real binaries
+        // keep the info fallback.
+        PreviewKind::MaybeText if text_kind::content_looks_like_text(&file.path) => {
+            text_preview::render_text_preview(ui, &file.path);
+            return action;
+        }
+        PreviewKind::MaybeText | PreviewKind::Fallback => {}
     }
 
     ui.vertical_centered(|ui| {
@@ -201,67 +204,86 @@ pub fn render_preview_panel(
             texture_cache_peek
         };
 
-        if let Some(gif_player) = selected_gif {
+        // Decide the main visual first (same precedence as before), then
+        // render it — `render_fallback` and `render_texture_with_overlay`
+        // each have exactly one call site below.
+        enum Visual<'a> {
+            Gif,
+            Video,
+            Overlay(&'a egui::TextureHandle),
+            Launcher,
+            Fallback,
+        }
+        let visual = if selected_gif.is_some() {
             // === NATIVE GIF AUTOPLAY (PRIORITY 1) ===
-            render_gif_preview(ui, file, gif_player, texture.as_ref(), svg_manager);
-        } else if let Some(preview) = media_preview {
-            if is_playable_media {
-                // VIDEO PLAYER LOGIC (MPV)
-                if let Some(act) = render_video_preview(
-                    ui,
-                    file,
-                    preview,
-                    svg_manager,
-                    frame,
-                    is_owner,
-                    texture.as_ref(),
-                ) {
-                    action = Some(act);
+            Visual::Gif
+        } else if media_preview.is_some() && is_playable_media {
+            // VIDEO PLAYER LOGIC (MPV)
+            Visual::Video
+        } else if media_preview.is_some() {
+            // === CURRENT FILE IS NOT A VIDEO (but media_preview exists for another file) ===
+            // Show the image thumbnail, NOT the video player
+            match texture.as_ref() {
+                Some(tex) => Visual::Overlay(tex),
+                // Fallback for non-video items when video is present elsewhere
+                None => Visual::Fallback,
+            }
+        } else if is_playable_media {
+            // === NO ACTIVE MEDIA PREVIEW YET (Non-owner tab or first selection) ===
+            Visual::Launcher
+        } else {
+            // Fallback: Static Thumbnail (No MediaPreview state)
+            match texture.as_ref() {
+                Some(tex) => Visual::Overlay(tex),
+                None => Visual::Fallback,
+            }
+        };
+
+        match visual {
+            Visual::Gif => {
+                if let Some(gif_player) = selected_gif {
+                    render_gif_preview(ui, file, gif_player, texture.as_ref(), svg_manager);
                 }
-            } else {
-                // === CURRENT FILE IS NOT A VIDEO (but media_preview exists for another file) ===
-                // Show the image thumbnail, NOT the video player
-                if let Some(tex) = &texture {
-                    if let Some(act) = render_texture_with_overlay(ui, file, tex, svg_manager) {
-                        action = Some(act);
-                    }
-                } else {
-                    // Fallback for non-video items when video is present elsewhere
-                    if let Some(act) = render_fallback(
+            }
+            Visual::Video => {
+                if let Some(preview) = media_preview {
+                    if let Some(act) = render_video_preview(
                         ui,
                         file,
-                        is_recycle_bin_view,
-                        item_icon_loader,
+                        preview,
                         svg_manager,
-                        folder_preview_peek,
-                        is_folder_preview_loading,
-                        tag_color,
+                        frame,
+                        is_owner,
+                        texture.as_ref(),
                     ) {
                         action = Some(act);
                     }
                 }
             }
-        } else if is_playable_media {
-            // === NO ACTIVE MEDIA PREVIEW YET (Non-owner tab or first selection) ===
-            if let Some(act) = render_media_launcher(ui, file, svg_manager, texture.as_ref()) {
-                action = Some(act);
+            Visual::Overlay(tex) => {
+                if let Some(act) = render_texture_with_overlay(ui, file, tex, svg_manager) {
+                    action = Some(act);
+                }
             }
-        } else if let Some(tex) = &texture {
-            // Fallback: Static Thumbnail (No MediaPreview state)
-            if let Some(act) = render_texture_with_overlay(ui, file, tex, svg_manager) {
-                action = Some(act);
+            Visual::Launcher => {
+                if let Some(act) = render_media_launcher(ui, file, svg_manager, texture.as_ref()) {
+                    action = Some(act);
+                }
             }
-        } else if let Some(act) = render_fallback(
-            ui,
-            file,
-            is_recycle_bin_view,
-            item_icon_loader,
-            svg_manager,
-            folder_preview_peek,
-            is_folder_preview_loading,
-            tag_color,
-        ) {
-            action = Some(act);
+            Visual::Fallback => {
+                if let Some(act) = render_fallback(
+                    ui,
+                    file,
+                    is_recycle_bin_view,
+                    item_icon_loader,
+                    svg_manager,
+                    folder_preview_peek,
+                    is_folder_preview_loading,
+                    tag_color,
+                ) {
+                    action = Some(act);
+                }
+            }
         }
         ui.add_space(20.0);
     });
@@ -317,4 +339,25 @@ pub(crate) fn preview_ext(path: &std::path::Path) -> String {
         }
     }
     String::new()
+}
+
+/// Append a parenthesised status suffix to the formatted total size
+/// (`"12 MB"` + `"calculating"` → `"12 MB (calculating)"`).
+fn selection_size_text(total: &str, suffix: impl std::fmt::Display) -> String {
+    format!("{total} ({suffix})")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selection_size_text_appends_parenthesised_suffix() {
+        assert_eq!(selection_size_text("12 MB", "calculating"), "12 MB (calculating)");
+        assert_eq!(
+            selection_size_text("12 MB (calculating)", "unavailable"),
+            "12 MB (calculating) (unavailable)"
+        );
+        assert_eq!(selection_size_text("", "x"), " (x)");
+    }
 }
