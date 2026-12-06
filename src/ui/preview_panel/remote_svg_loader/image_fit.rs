@@ -11,7 +11,7 @@ use eframe::egui;
 /// fed straight to `from_rgba_unmultiplied`), kept verbatim from
 /// `remote_svg_loader.rs`; the old markdown-preview variant (`to_srgba_
 /// unmultiplied` + truncate) is retired. The mermaid path is safe with it:
-/// `diagram loader` already caps the render scale to the texture limit, so
+/// `DiagramLoader` already caps the render scale to the texture limit, so
 /// for diagrams this clamp is a no-op kept purely as a guard.
 pub(crate) fn clamp_texture_size(image: egui::ColorImage, max_side: usize) -> egui::ColorImage {
     let [w, h] = image.size;

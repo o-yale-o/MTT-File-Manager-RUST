@@ -407,9 +407,7 @@ mod giant_svg_tests {
     /// ratio (MadEdit 坑4/5).
     #[test]
     fn giant_svg_is_clamped_to_texture_limit() {
-        let svg = format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="4000" height="3000"><rect width="4000" height="3000" fill="blue"/></svg>"#
-        );
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="4000" height="3000"><rect width="4000" height="3000" fill="blue"/></svg>"#;
         let options = raster_options();
         let tree = usvg_045::Tree::from_data(svg.as_bytes(), &options).unwrap();
         let natural = tree.size();

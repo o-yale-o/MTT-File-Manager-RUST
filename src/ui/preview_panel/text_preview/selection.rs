@@ -478,7 +478,7 @@ mod selection_tests {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
                 ..Default::default()
             };
-            ctx.run_ui(input, |ui| {
+            let _ = ctx.run_ui(input, |ui| {
                 ui.ctx().fonts_mut(|f| {
                     let mut job = egui::text::LayoutJob::default();
                     job.append(

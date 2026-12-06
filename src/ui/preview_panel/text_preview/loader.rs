@@ -239,8 +239,7 @@ mod encoding_tests {
         std::fs::write(&dir, &content).unwrap();
         let loaded = super::load_text(&dir);
         assert!(loaded.error.is_none());
-        let lines =
-            super::super::render::build_virtual_lines(&loaded.text);
+        let lines = super::super::render::build_virtual_lines(&loaded.text);
         assert!(lines.offsets.len() > 100000);
         assert_eq!(*loaded.text, content);
         let _ = std::fs::remove_file(&dir);

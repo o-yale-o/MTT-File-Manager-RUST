@@ -83,7 +83,7 @@ mod smoke_tests {
                 ..Default::default()
             };
             let p = path.clone();
-            ctx.run_ui(input, |ui| {
+            let _ = ctx.run_ui(input, |ui| {
                 super::render_markdown_preview(ui, &p);
             });
         }

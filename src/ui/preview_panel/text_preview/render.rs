@@ -673,7 +673,7 @@ mod selection_tests {
             };
             let path = self.path.clone();
             let panel_size = self.panel_size;
-            self.ctx.run_ui(input, |ui| {
+            let _ = self.ctx.run_ui(input, |ui| {
                 if let Some(s) = panel_size {
                     ui.allocate_ui(s, |ui| {
                         render_text_preview(ui, &path);

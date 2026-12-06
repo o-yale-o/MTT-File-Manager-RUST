@@ -408,15 +408,15 @@ mod tests {
     fn nul_without_utf16_lane_is_binary() {
         let mut blob = b"some ascii then binary".to_vec();
         blob.extend_from_slice(&[0x00, 0x01, 0x02, 0x03, 0xE2, 0x96, 0xB6, 0x00, 0x11]);
-        blob.extend(std::iter::repeat(0x41).take(64));
+        blob.extend([0x41; 64]);
         assert_eq!(verdict(&blob), Verdict::Binary);
     }
 
     #[test]
     fn high_control_ratio_is_binary() {
         let mut blob = b"TEXT".to_vec();
-        blob.extend(std::iter::repeat(0x01).take(64));
-        blob.extend(std::iter::repeat(0x41).take(8));
+        blob.extend([0x01; 64]);
+        blob.extend([0x41; 8]);
         assert_eq!(verdict(&blob), Verdict::Binary);
     }
 

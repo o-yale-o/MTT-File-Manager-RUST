@@ -443,8 +443,8 @@ mod syntax_tests {
     #[test]
     fn plain_prose_sniffs_as_none() {
         // A random letter, prose, or a brace-less text must NOT trigger XML/JSON.
-        assert_eq!(detect("hello world, this is just text.\nsecond line\n").is_some(), false);
-        assert_eq!(detect("{not json at all just braces and words}\n").is_some(), false);
+        assert!(!detect("hello world, this is just text.\nsecond line\n").is_some());
+        assert!(!detect("{not json at all just braces and words}\n").is_some());
     }
 
     #[test]
