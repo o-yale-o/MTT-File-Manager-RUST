@@ -77,7 +77,9 @@ pub(crate) fn content_looks_like_text(path: &Path) -> bool {
     verdict
 }
 
-fn read_sample(path: &Path) -> Option<Vec<u8>> {
+/// First `SAMPLE_MAX` bytes of `path` (None on IO errors). Shared with the
+/// PLT content sniff so no preview path reads more than one 8 KB sample.
+pub(crate) fn read_sample(path: &Path) -> Option<Vec<u8>> {
     use std::io::Read;
     let mut file = std::fs::File::open(path).ok()?;
     let mut sample = vec![0u8; SAMPLE_MAX];

@@ -775,6 +775,10 @@ settings:
 preview:
   pdf_rendering: ""
   docx_render_timeout: "Tempo limite de renderização do DOCX (documento complexo) — clique duas vezes para abrir no visualizador completo"
+  plt_too_large: "Pré-visualização gráfica indisponível: o arquivo excede 50 MB"
+  plt_timeout: "Pré-visualização gráfica indisponível: tempo limite de renderização do PLT"
+  plt_invalid: "Pré-visualização gráfica indisponível: falha ao analisar o arquivo PLT"
+  plt_no_strokes: "Pré-visualização gráfica indisponível: nenhum traço desenhável"
   pdf_prev_page: "Página anterior"
   pdf_next_page: "Próxima página"
   pdf_open_viewer: "Abrir na janela do visualizador"

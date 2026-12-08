@@ -4,6 +4,7 @@ mod drive_details;
 mod kind;
 mod layout;
 mod pager;
+mod plt_preview;
 pub mod fallback_renderer;
 pub mod file_info_table;
 pub mod image_preview;
@@ -145,10 +146,34 @@ pub fn render_preview_panel(
     // `.gitignore` have no `extension()` in Rust — use the whole name after
     // the leading dot so they still route to the right preview.
     let text_ext = preview_ext(&file.path);
-    // Classify (pure, no I/O) and route with a single match. The historical
-    // first-match order is preserved: pdf → docx → xlsx → markdown → svg →
-    // text → content sniff.
-    match classify_preview(file, &text_ext) {
+    let kind = classify_preview(file, &text_ext);
+    // `.plt` graphic attempt (decided requirement): only when the extension
+    // routed to MaybePlt AND the content sniffs as HPGL plotter text. Any
+    // graphic failure (parse / no strokes / too large / watchdog timeout)
+    // returns a notice and falls through to the FULL pre-feature MaybeText
+    // path below — exactly what the file did before this feature existed.
+    // A sniff miss degrades silently with no notice at all.
+    let mut plt_notice: Option<String> = None;
+    if matches!(kind, PreviewKind::MaybePlt) && plt_preview::content_looks_like_hpgl(&file.path) {
+        let ctx = ui.ctx().clone();
+        match plt_preview::render_plt_preview(ui, &ctx, &file.path) {
+            plt_preview::PltOutcome::Rendered => return action,
+            plt_preview::PltOutcome::Fallback(notice) => plt_notice = Some(notice),
+        }
+    }
+    if let Some(notice) = plt_notice {
+        // Fallback succeeded — this is an FYI, not an error: weak color,
+        // wrapped, at the top of the degraded panel.
+        ui.add(
+            egui::Label::new(egui::RichText::new(notice).weak())
+                .wrap_mode(egui::TextWrapMode::Wrap),
+        );
+    }
+    // Route with a single match. The historical first-match order is
+    // preserved: pdf → docx → xlsx → markdown → svg → plt → text → content
+    // sniff. The MaybePlt arm shares both MaybeText arms below via the
+    // or-pattern, so the guard is actually evaluated.
+    match kind {
         PreviewKind::Pdf => {
             let ctx = ui.ctx().clone();
             pdf_preview::render_pdf_preview(ui, &ctx, &file.path);
@@ -174,20 +199,24 @@ pub fn render_preview_panel(
             svg_preview::render_svg_preview(ui, &ctx, &file.path);
             return action;
         }
+        // `.plt` is handled before the match (graphic attempt + fallback
+        // notice); here it shares the text-sniff arms below.
         PreviewKind::Text => {
             text_preview::render_text_preview(ui, &file.path);
             return action;
         }
-        // Unknown extension: classify by CONTENT (8 KB sample, cached per
-        // path+mtime+size). The sniff stays lazy — it only runs when every
-        // extension-based branch above missed. Text-capable files with
-        // non-standard names still get their text preview; real binaries
-        // keep the info fallback.
-        PreviewKind::MaybeText if text_kind::content_looks_like_text(&file.path) => {
+        // Unknown extension / non-HPGL `.plt`: classify by CONTENT (8 KB
+        // sample, cached per path+mtime+size). The sniff stays lazy — it
+        // only runs when every extension-based branch above missed.
+        // Text-capable files with non-standard names still get their text
+        // preview; real binaries keep the info fallback.
+        PreviewKind::MaybePlt | PreviewKind::MaybeText
+            if text_kind::content_looks_like_text(&file.path) =>
+        {
             text_preview::render_text_preview(ui, &file.path);
             return action;
         }
-        PreviewKind::MaybeText | PreviewKind::Fallback => {}
+        PreviewKind::MaybePlt | PreviewKind::MaybeText | PreviewKind::Fallback => {}
     }
 
     ui.vertical_centered(|ui| {

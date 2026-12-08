@@ -1,8 +1,9 @@
 //! Pure preview-kind classification for the preview panel router.
 //!
-//! No I/O here: the content-sniffing case is returned as [`PreviewKind::MaybeText`]
-//! and the caller runs `content_looks_like_text` lazily (only when every
-//! extension-based branch missed).
+//! No I/O here: content-sniffing cases are returned as
+//! [`PreviewKind::MaybeText`] / [`PreviewKind::MaybePlt`] and the caller runs
+//! the corresponding sniff lazily (only when the extension-based branch is
+//! reached).
 
 use super::{docx_preview, markdown_preview, pdf_preview, svg_preview, text_preview, xlsx_preview};
 use crate::domain::file_entry::FileEntry;
@@ -15,6 +16,10 @@ pub(crate) enum PreviewKind {
     Xlsx,
     Markdown,
     Svg,
+    /// `.plt` extension: content sniffing (`looks_like_hpgl`) decides
+    /// between the HPGL graphic preview and the text/fallback path, because
+    /// Tecplot binaries and gnuplot scripts share this extension.
+    MaybePlt,
     Text,
     /// Known/unknown extension that no dedicated preview claims — the caller
     /// must sniff the content once (`text_kind::content_looks_like_text`)
@@ -26,7 +31,7 @@ pub(crate) enum PreviewKind {
 
 /// Classify `file` by its preview extension (see `preview_ext`), preserving
 /// the historical first-match order: pdf → docx → xlsx → markdown → svg →
-/// text → content sniff.
+/// plt → text → content sniff.
 pub(crate) fn classify_preview(file: &FileEntry, text_ext: &str) -> PreviewKind {
     if file.is_dir {
         return PreviewKind::Fallback;
@@ -41,6 +46,10 @@ pub(crate) fn classify_preview(file: &FileEntry, text_ext: &str) -> PreviewKind 
         PreviewKind::Markdown
     } else if svg_preview::is_svg_previewable(text_ext) {
         PreviewKind::Svg
+    } else if text_ext == "plt" {
+        // Pure string comparison, no I/O; the HPGL content sniff happens
+        // lazily in the router only when a `.plt` actually lands here.
+        PreviewKind::MaybePlt
     } else if text_preview::is_text_previewable(text_ext) {
         PreviewKind::Text
     } else {
@@ -102,6 +111,15 @@ mod tests {
             classify_preview(&entry(r"C:\a.svg", false), "svg"),
             PreviewKind::Svg
         );
+        // .plt routes to the HPGL-preview candidate (content sniffed later).
+        assert_eq!(
+            classify_preview(&entry(r"C:\a.plt", false), "plt"),
+            PreviewKind::MaybePlt
+        );
+        let upper_plt = entry(r"C:\cuts\NEST.PLT", false);
+        let ext = super::super::preview_ext(Path::new(r"C:\cuts\NEST.PLT"));
+        assert_eq!(ext, "plt");
+        assert_eq!(classify_preview(&upper_plt, &ext), PreviewKind::MaybePlt);
         assert_eq!(
             classify_preview(&entry(r"C:\a.txt", false), "txt"),
             PreviewKind::Text
