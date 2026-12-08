@@ -469,6 +469,18 @@ pub fn handle_exit(app: &mut ImageViewerApp) {
     // Prevent the incremental GC from starting another app-state DB write.
     crate::app::init_workers::stop_gc_worker();
 
+    // Arm the failsafe first: it must not depend on any later teardown step.
+    // Do not log from this thread: the logger itself may own the stuck lock.
+    crate::app::operations::exit_guard::spawn_exit_watchdog();
+    // Independent failsafe: the resident stall-watchdog thread force-terms
+    // the process once the deadline passes, even if this thread never
+    // reaches process::exit (e.g. the loader lock is stuck inside it).
+    // Evidence it runs while the main thread hangs: stall.log kept
+    // emitting [STALL] entries every 30 s during the 2026-12-06 hang.
+    crate::app::operations::exit_guard::arm_exit_deadline(
+        crate::app::operations::exit_guard::EXIT_WATCHDOG_DELAY,
+    );
+
     // Capture and persist live panel/tab state before any teardown can block.
     app.sync_to_tab();
     if app.force_save_preferences() {
@@ -482,15 +494,6 @@ pub fn handle_exit(app: &mut ImageViewerApp) {
             "[EXIT] Restart session could not be saved; retaining the previous valid session"
         );
     }
-
-    // Arm the failsafe after final persistence and before teardown or FFI.
-    // Do not log from this thread: the logger itself may own the stuck lock.
-    let _ = std::thread::Builder::new()
-        .name("exit-watchdog".into())
-        .spawn(|| {
-            std::thread::sleep(std::time::Duration::from_secs(5));
-            crate::infrastructure::windows::terminate_current_process(0);
-        });
 
     // ── Phase 1: cooperative shutdown ────────────────────────────────────
     // Persist queued cover removals while the DB and cover worker are available.
@@ -527,7 +530,8 @@ pub fn handle_exit(app: &mut ImageViewerApp) {
         })
         .ok();
     if let Some(handle) = io_cancel_handle {
-        let _ = handle.join();
+        use crate::app::operations::exit_guard::{EXIT_JOIN_TIMEOUT, join_bounded};
+        join_bounded(handle, EXIT_JOIN_TIMEOUT, "io-cancel thread");
     }
 
     // ── Phase 2: minimal grace for channel-drop propagation ───────────

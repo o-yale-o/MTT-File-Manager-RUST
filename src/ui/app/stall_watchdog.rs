@@ -159,7 +159,24 @@ fn run() {
     let mut was_stalled = false;
 
     loop {
+        // Exit failsafe: if the shutdown deadline passed while the main
+        // thread is stuck (e.g. inside process::exit on the loader lock),
+        // this long-lived thread -- proven to keep running at the stuck
+        // site (stall.log kept emitting [STALL] entries every 30 s during
+        // the 2026-12-06 hang) -- force-terminates the process. Checked
+        // before any throttled STALL reporting so it fires every poll.
+        if crate::app::operations::exit_guard::exit_deadline_exceeded(Instant::now()) {
+            crate::infrastructure::windows::terminate_current_process(0);
+        }
         std::thread::sleep(POLL_INTERVAL);
+
+        // While the exit deadline is armed (and not yet exceeded) the app is
+        // shutting down: the frame loop is being torn down on purpose, so
+        // suppress STALL detection/reporting for this poll. The heartbeat
+        // itself is updated by the frame loop and is left untouched.
+        if crate::app::operations::exit_guard::exit_deadline_armed() {
+            continue;
+        }
 
         let heartbeat = HEARTBEAT_MS.load(Ordering::Acquire);
         if heartbeat == 0 {

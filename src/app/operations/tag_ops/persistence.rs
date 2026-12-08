@@ -148,9 +148,16 @@ impl TagPersistence {
     }
 
     pub fn flush_for_shutdown(&mut self) {
+        use crate::app::operations::exit_guard::join_bounded;
+        /// Upper bound for the tag flush join: large batched tag writes can
+        /// be slow (row-by-row INSERTs plus write-lock contention with the
+        /// GC worker), so they get more than the generic 1 s join cap.
+        /// Total exit budget is accounted in exit_guard's
+        /// EXIT_WATCHDOG_DELAY comment (worst case ~= 8.1 s < 10 s).
+        const TAG_FLUSH_JOIN_TIMEOUT: Duration = Duration::from_secs(3);
         self.sender.take();
         if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+            join_bounded(worker, TAG_FLUSH_JOIN_TIMEOUT, "tag persistence worker");
         }
     }
 }

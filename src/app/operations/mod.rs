@@ -34,6 +34,7 @@ pub mod drive_health;
 pub mod drive_refresh;
 mod drive_removal;
 pub mod dual_panel_ops;
+pub(crate) mod exit_guard;
 pub mod external_open;
 pub mod file_hash;
 pub(crate) mod file_operation_policy;

@@ -169,7 +169,11 @@ impl Drop for Process {
         let _ = self.child.wait();
         drop(self.sender.take());
         if let Some(thread) = self.transport.take() {
-            let _ = thread.join();
+            crate::app::operations::exit_guard::join_bounded(
+                thread,
+                crate::app::operations::exit_guard::EXIT_JOIN_TIMEOUT,
+                "mpv thumbnail transport thread",
+            );
         }
     }
 }
