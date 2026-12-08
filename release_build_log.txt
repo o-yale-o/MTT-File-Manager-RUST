@@ -1,0 +1,542 @@
+﻿cargo :    Compiling winit v0.30.13 (D:\OpenSource\MTT-File-Manager-RUST\.dsh-orchestrator\worktrees\wt-0441df03\vendor
+\winit)
+所在位置 行:1 字符: 238
++ ... iagnostics.Stopwatch]::StartNew(); cargo build --release 2>&1 | Out-F ...
++                                        ~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (   Compiling wi...3\vendor\winit):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+   Compiling betteroffice-opc v0.3.0 (D:\OpenSource\MTT-File-Manager-RUST\.dsh-orchestrator\worktrees\wt-0441df03\vendo
+r\betteroffice-opc)
+   Compiling yrs v0.27.3 (D:\OpenSource\MTT-File-Manager-RUST\.dsh-orchestrator\worktrees\wt-0441df03\vendor\yrs)
+   Compiling mtt-file-manager v0.2.12 (D:\OpenSource\MTT-File-Manager-RUST\.dsh-orchestrator\worktrees\wt-0441df03)
+   Compiling mtt-copy-engine v0.2.12 (D:\OpenSource\MTT-File-Manager-RUST\.dsh-orchestrator\worktrees\wt-0441df03\crate
+s\mtt-copy-engine)
+   Compiling mtt-mpv-thumbnail v0.1.0 (D:\OpenSource\MTT-File-Manager-RUST\.dsh-orchestrator\worktrees\wt-0441df03\crat
+es\mtt-mpv-thumbnail)
+   Compiling mtt-search-protocol v0.2.12 (D:\OpenSource\MTT-File-Manager-RUST\.dsh-orchestrator\worktrees\wt-0441df03\c
+rates\mtt-search-protocol)
+   Compiling betteroffice-docx-raster v0.3.0 (D:\OpenSource\MTT-File-Manager-RUST\.dsh-orchestrator\worktrees\wt-0441df
+03\vendor\betteroffice-docx-raster)
+warning: mtt-file-manager@0.2.12: pdfium.dll not found in vendor/ or PDFIUM_DYNAMIC_LIB_PATH; standalone PDF viewer wil
+l require the runtime to be staged manually.
+   Compiling accesskit_winit v0.32.2
+   Compiling glutin-winit v0.5.0
+   Compiling egui-wgpu v0.35.0 (D:\OpenSource\MTT-File-Manager-RUST\.dsh-orchestrator\worktrees\wt-0441df03\vendor\egui
+-wgpu)
+   Compiling egui-winit v0.35.0
+warning: constant `CLIP_BYTES_PER_PIXEL` is never used
+  --> vendor\betteroffice-docx-raster\src\lib.rs:68:7
+   |
+68 | const CLIP_BYTES_PER_PIXEL: u64 = 5;
+   |       ^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+   Compiling eframe v0.35.0
+   Compiling betteroffice-docx-parse v0.3.0
+   Compiling betteroffice-xlsx v0.3.0
+warning: `betteroffice-docx-raster` (lib) generated 1 warning
+   Compiling betteroffice-docx-edit v0.3.0
+warning: unused import: `font_definitions_with_embedded_icons`
+  --> src\app\init_workers\mod.rs:28:5
+   |
+28 |     font_definitions_with_embedded_icons, spawn_async_font_loader, spawn_file_hash_worker,
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `windows::Win32::Foundation::HWND`
+   --> src\infrastructure\windows\app_theme.rs:131:9
+    |
+131 |     use windows::Win32::Foundation::HWND;
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `XlsxRenderer` and `XlsxViewportTile`
+  --> src\xlsx_viewer\mod.rs:92:27
+   |
+92 | pub(crate) use renderer::{XlsxRenderer, XlsxViewportTile};
+   |                           ^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^
+
+warning: unnecessary `unsafe` block
+  --> src\infrastructure\windows\metadata\utils.rs:75:15
+   |
+67 | pub unsafe fn read_u32(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<u32> { unsafe {
+   |                                                                                    ------ because it's nested unde
+r this `unsafe` block
+...
+75 |     let raw = unsafe {
+   |               ^^^^^^ unnecessary `unsafe` block
+   |
+   = note: `#[warn(unused_unsafe)]` (part of `#[warn(unused)]`) on by default
+
+warning: unnecessary `unsafe` block
+  --> src\infrastructure\windows\metadata\utils.rs:82:24
+   |
+67 | pub unsafe fn read_u32(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<u32> { unsafe {
+   |                                                                                    ------ because it's nested unde
+r this `unsafe` block
+...
+82 |         VT_UI4 => Some(unsafe { raw.Anonymous.ulVal }),
+   |                        ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+  --> src\infrastructure\windows\metadata\utils.rs:83:23
+   |
+67 | pub unsafe fn read_u32(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<u32> { unsafe {
+   |                                                                                    ------ because it's nested unde
+r this `unsafe` block
+...
+83 |         VT_I4 => Some(unsafe { raw.Anonymous.lVal as u32 }),
+   |                       ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+  --> src\infrastructure\windows\metadata\utils.rs:84:24
+   |
+67 | pub unsafe fn read_u32(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<u32> { unsafe {
+   |                                                                                    ------ because it's nested unde
+r this `unsafe` block
+...
+84 |         VT_UI2 => Some(unsafe { raw.Anonymous.uiVal as u32 }),
+   |                        ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+  --> src\infrastructure\windows\metadata\utils.rs:85:23
+   |
+67 | pub unsafe fn read_u32(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<u32> { unsafe {
+   |                                                                                    ------ because it's nested unde
+r this `unsafe` block
+...
+85 |         VT_I2 => Some(unsafe { raw.Anonymous.iVal as u32 }),
+   |                       ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\infrastructure\windows\metadata\utils.rs:113:15
+    |
+105 | pub unsafe fn read_u64(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<u64> { unsafe {
+    |                                                                                    ------ because it's nested und
+er this `unsafe` block
+...
+113 |     let raw = unsafe {
+    |               ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\infrastructure\windows\metadata\utils.rs:120:24
+    |
+105 | pub unsafe fn read_u64(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<u64> { unsafe {
+    |                                                                                    ------ because it's nested und
+er this `unsafe` block
+...
+120 |         VT_UI8 => Some(unsafe { raw.Anonymous.uhVal }),
+    |                        ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\infrastructure\windows\metadata\utils.rs:121:23
+    |
+105 | pub unsafe fn read_u64(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<u64> { unsafe {
+    |                                                                                    ------ because it's nested und
+er this `unsafe` block
+...
+121 |         VT_I8 => Some(unsafe { raw.Anonymous.hVal as u64 }),
+    |                       ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\infrastructure\windows\metadata\utils.rs:122:24
+    |
+105 | pub unsafe fn read_u64(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<u64> { unsafe {
+    |                                                                                    ------ because it's nested und
+er this `unsafe` block
+...
+122 |         VT_UI4 => Some(unsafe { raw.Anonymous.ulVal as u64 }),
+    |                        ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\infrastructure\windows\metadata\utils.rs:123:23
+    |
+105 | pub unsafe fn read_u64(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<u64> { unsafe {
+    |                                                                                    ------ because it's nested und
+er this `unsafe` block
+...
+123 |         VT_I4 => Some(unsafe { raw.Anonymous.lVal as u64 }),
+    |                       ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\infrastructure\windows\metadata\utils.rs:149:15
+    |
+141 | pub unsafe fn read_f64(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<f64> { unsafe {
+    |                                                                                    ------ because it's nested und
+er this `unsafe` block
+...
+149 |     let raw = unsafe {
+    |               ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\infrastructure\windows\metadata\utils.rs:156:23
+    |
+141 | pub unsafe fn read_f64(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<f64> { unsafe {
+    |                                                                                    ------ because it's nested und
+er this `unsafe` block
+...
+156 |         VT_R8 => Some(unsafe { raw.Anonymous.dblVal }),
+    |                       ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\infrastructure\windows\metadata\utils.rs:157:24
+    |
+141 | pub unsafe fn read_f64(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<f64> { unsafe {
+    |                                                                                    ------ because it's nested und
+er this `unsafe` block
+...
+157 |         VT_UI4 => Some(unsafe { raw.Anonymous.ulVal as f64 }),
+    |                        ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\infrastructure\windows\metadata\utils.rs:158:23
+    |
+141 | pub unsafe fn read_f64(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<f64> { unsafe {
+    |                                                                                    ------ because it's nested und
+er this `unsafe` block
+...
+158 |         VT_I4 => Some(unsafe { raw.Anonymous.lVal as f64 }),
+    |                       ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\infrastructure\windows\metadata\utils.rs:181:15
+    |
+171 | pub unsafe fn read_string(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> { unsafe {
+    |                                                                                          ------ because it's nest
+ed under this `unsafe` block
+...
+181 |     let raw = unsafe {
+    |               ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\infrastructure\windows\metadata\utils.rs:190:23
+    |
+171 | pub unsafe fn read_string(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> { unsafe {
+    |                                                                                          ------ because it's nest
+ed under this `unsafe` block
+...
+190 |             let ptr = unsafe { raw.Anonymous.pwszVal };
+    |                       ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\infrastructure\windows\metadata\utils.rs:192:49
+    |
+171 | pub unsafe fn read_string(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> { unsafe {
+    |                                                                                          ------ because it's nest
+ed under this `unsafe` block
+...
+192 |                 let len = (0..).take_while(|&i| unsafe { *ptr.0.add(i) != 0 }).count();
+    |                                                 ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\infrastructure\windows\metadata\utils.rs:193:29
+    |
+171 | pub unsafe fn read_string(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> { unsafe {
+    |                                                                                          ------ because it's nest
+ed under this `unsafe` block
+...
+193 |                 let slice = unsafe { std::slice::from_raw_parts(ptr.0, len) };
+    |                             ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\infrastructure\windows\metadata\utils.rs:200:23
+    |
+171 | pub unsafe fn read_string(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> { unsafe {
+    |                                                                                          ------ because it's nest
+ed under this `unsafe` block
+...
+200 |             let ptr = unsafe { &raw.Anonymous.bstrVal };
+    |                       ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\infrastructure\windows\metadata\utils.rs:208:27
+    |
+171 | pub unsafe fn read_string(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> { unsafe {
+    |                                                                                          ------ because it's nest
+ed under this `unsafe` block
+...
+208 |             let c_elems = unsafe { raw.Anonymous.calpwstr.cElems };
+    |                           ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\infrastructure\windows\metadata\utils.rs:209:27
+    |
+171 | pub unsafe fn read_string(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> { unsafe {
+    |                                                                                          ------ because it's nest
+ed under this `unsafe` block
+...
+209 |             let p_elems = unsafe { raw.Anonymous.calpwstr.pElems };
+    |                           ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\infrastructure\windows\metadata\utils.rs:213:31
+    |
+171 | pub unsafe fn read_string(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> { unsafe {
+    |                                                                                          ------ because it's nest
+ed under this `unsafe` block
+...
+213 |                     let ptr = unsafe { *p_elems.add(i as usize) };
+    |                               ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\infrastructure\windows\metadata\utils.rs:215:57
+    |
+171 | pub unsafe fn read_string(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> { unsafe {
+    |                                                                                          ------ because it's nest
+ed under this `unsafe` block
+...
+215 |                         let len = (0..).take_while(|&j| unsafe { *ptr.0.add(j) != 0 }).count();
+    |                                                         ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\infrastructure\windows\metadata\utils.rs:216:37
+    |
+171 | pub unsafe fn read_string(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> { unsafe {
+    |                                                                                          ------ because it's nest
+ed under this `unsafe` block
+...
+216 |                         let slice = unsafe { std::slice::from_raw_parts(ptr.0, len) };
+    |                                     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\infrastructure\windows\metadata\utils.rs:259:15
+    |
+251 | pub unsafe fn read_fourcc(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> { unsafe {
+    |                                                                                          ------ because it's nest
+ed under this `unsafe` block
+...
+259 |     let raw = unsafe {
+    |               ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\infrastructure\windows\metadata\utils.rs:267:26
+    |
+251 | pub unsafe fn read_fourcc(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> { unsafe {
+    |                                                                                          ------ because it's nest
+ed under this `unsafe` block
+...
+267 |             let fourcc = unsafe { raw.Anonymous.ulVal };
+    |                          ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\infrastructure\windows\metadata\utils.rs:289:23
+    |
+251 | pub unsafe fn read_fourcc(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> { unsafe {
+    |                                                                                          ------ because it's nest
+ed under this `unsafe` block
+...
+289 |             let ptr = unsafe { raw.Anonymous.pwszVal };
+    |                       ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\infrastructure\windows\metadata\utils.rs:291:49
+    |
+251 | pub unsafe fn read_fourcc(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> { unsafe {
+    |                                                                                          ------ because it's nest
+ed under this `unsafe` block
+...
+291 |                 let len = (0..).take_while(|&i| unsafe { *ptr.0.add(i) != 0 }).count();
+    |                                                 ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> src\infrastructure\windows\metadata\utils.rs:292:29
+    |
+251 | pub unsafe fn read_fourcc(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> { unsafe {
+    |                                                                                          ------ because it's nest
+ed under this `unsafe` block
+...
+292 |                 let slice = unsafe { std::slice::from_raw_parts(ptr.0, len) };
+    |                             ^^^^^^ unnecessary `unsafe` block
+
+warning: unused variable: `preview_scroll_out`
+  --> src\ui\app\panels\content.rs:88:21
+   |
+88 |                 let preview_scroll_out = egui::ScrollArea::vertical()
+   |                     ^^^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_preview_scrol
+l_out`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `needs_start` is never read
+   --> src\ui\preview_panel\remote_svg_loader.rs:325:31
+    |
+325 |         let mut needs_start = false;
+    |                               ^^^^^ this value is reassigned later and never used
+...
+345 |                     Err(TryRecvError::Disconnected) => needs_start = true,
+    |                                                        ------------------ `needs_start` is overwritten here befor
+e the previous value is read
+    |
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `zoom_saved` is never read
+   --> src\ui\preview_panel\xlsx_preview.rs:356:9
+    |
+356 |         zoom_saved = state.zoom;
+    |         ^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+
+warning: value assigned to `switch_to` is never read
+   --> src\ui\preview_panel\xlsx_preview.rs:227:40
+    |
+227 |     let mut switch_to: Option<usize> = None;
+    |                                        ^^^^ this value is reassigned later and never used
+...
+351 |     switch_to = render_sheet_tabs(ui, &state.sheet_names, state.sheet_index, state.job.is_busy(), &mut state.zoom
+);
+    |     -------------------------------------------------------------------------------------------------------------
+- `switch_to` is overwritten here before the previous value is read
+
+warning: variable `hi_rows` is assigned to, but never used
+   --> src\ui\preview_panel\text_preview\render.rs:319:17
+    |
+319 |             let mut hi_rows = 0usize;
+    |                 ^^^^^^^^^^^
+    |
+    = note: consider using `_hi_rows` instead
+
+warning: value assigned to `hi_rows` is never read
+   --> src\ui\preview_panel\text_preview\render.rs:351:29
+    |
+351 | ...                   hi_rows += 1;
+    |                       ^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+
+warning: unused variable: `index`
+   --> src\ui\preview_panel\text_kind.rs:220:10
+    |
+220 |     for (index, &byte) in sample.iter().enumerate() {
+    |          ^^^^^ help: if this is intentional, prefix it with an underscore: `_index`
+
+warning: value assigned to `open` is never read
+   --> src\ui\tab_bar\window_controls.rs:163:13
+    |
+163 |             open = false;
+    |             ^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+
+warning: type `SearchBounds` is more private than the item `DocxRenderer::selected_text`
+   --> src\docx_viewer\renderer.rs:115:5
+    |
+115 |     pub fn selected_text(&self, page_index: usize, bounds: SearchBounds) -> String {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ method `DocxRenderer::selected
+_text` is reachable at visibility `pub(crate)`
+    |
+note: but type `SearchBounds` is only usable at visibility `pub(in crate::docx_viewer)`
+   --> src\docx_viewer\search.rs:9:1
+    |
+  9 | pub(super) struct SearchBounds {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    = note: `#[warn(private_interfaces)]` on by default
+
+warning: type `XlsxSearchMatch` is more private than the item `XlsxRenderer::search`
+   --> src\xlsx_viewer\renderer.rs:142:5
+    |
+142 |     pub fn search(&self, query: &str) -> Vec<XlsxSearchMatch> {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ method `XlsxRenderer::search` is reachable at visib
+ility `pub(crate)`
+    |
+note: but type `XlsxSearchMatch` is only usable at visibility `pub(in crate::xlsx_viewer)`
+   --> src\xlsx_viewer\renderer.rs:33:1
+    |
+ 33 | pub(super) struct XlsxSearchMatch {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `QUICK_ACCESS_MIN_HEIGHT` is never used
+ --> src\ui\app\panels\sidebar_layout.rs:8:18
+  |
+8 | pub(super) const QUICK_ACCESS_MIN_HEIGHT: f32 = 8.0 + 16.0;
+  |                  ^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `QUICK_ACCESS_DIVIDER_HEIGHT` is never used
+ --> src\ui\app\panels\sidebar_layout.rs:9:18
+  |
+9 | pub(super) const QUICK_ACCESS_DIVIDER_HEIGHT: f32 = 9.0;
+  |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `quick_access_content_height` is never used
+  --> src\ui\app\panels\sidebar_layout.rs:65:15
+   |
+65 | pub(super) fn quick_access_content_height(
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `section_height` is never used
+   --> src\ui\app\panels\sidebar_layout.rs:106:15
+    |
+106 | pub(super) fn section_height(content: f32, saved: Option<f32>, min: f32, max: f32) -> f32 {
+    |               ^^^^^^^^^^^^^^
+
+warning: field `col_chars` is never read
+  --> src\ui\preview_panel\xlsx_preview.rs:27:16
+   |
+20 | pub(crate) struct SheetData {
+   |                   --------- field in this struct
+...
+27 |     pub(crate) col_chars: Vec<usize>,
+   |                ^^^^^^^^^
+
+warning: multiple methods are never used
+  --> src\ui\preview_panel\fold\edit.rs:9:12
+   |
+ 7 | impl FoldModel {
+   | -------------- methods in this implementation
+ 8 |     /// Whether anything is currently collapsed.
+ 9 |     pub fn is_empty(&self) -> bool {
+   |            ^^^^^^^^
+...
+14 |     pub fn header_of(&self, line: usize) -> Option<FoldRange> {
+   |            ^^^^^^^^^
+...
+20 |     pub fn enclosing_header(&self, line: usize) -> Option<usize> {
+   |            ^^^^^^^^^^^^^^^^
+...
+30 |     pub fn clear(&mut self) {
+   |            ^^^^^
+...
+37 |     pub fn unfold_at(&mut self, header: usize) -> bool {
+   |            ^^^^^^^^^
+...
+44 |     pub fn fold_all(&mut self) {
+   |            ^^^^^^^^
+...
+55 |     pub fn unfold_all(&mut self) {
+   |            ^^^^^^^^^^
+...
+64 |     pub fn on_line_delta(&mut self, at: usize, delta: isize) {
+   |            ^^^^^^^^^^^^^
+
+warning: variant `Vertical` is never constructed
+  --> src\ui\tab_drag_preview.rs:22:5
+   |
+20 | enum Axis {
+   |      ---- variant in this enum
+21 |     Horizontal,
+22 |     Vertical,
+   |     ^^^^^^^^
+   |
+   = note: `Axis` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: method `paint_at_vertical_gap` is never used
+  --> src\ui\tab_drag_preview.rs:87:12
+   |
+25 | impl TabDragPreview {
+   | ------------------- method in this implementation
+...
+87 |     pub fn paint_at_vertical_gap(
+   |            ^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `handle_empty_recycle_bin` is never used
+    --> src\workers\file_operation_worker\handlers.rs:1370:15
+     |
+1370 | pub(super) fn handle_empty_recycle_bin(
+     |               ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `mtt-file-manager` (lib) generated 51 warnings (run `cargo fix --lib -p mtt-file-manager` to apply 5 suggestio
+ns)

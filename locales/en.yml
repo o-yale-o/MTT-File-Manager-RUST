@@ -783,6 +783,10 @@ settings:
 preview:
   pdf_rendering: "Rendering…"
   docx_render_timeout: "DOCX render timed out (complex document) — double-click to open in the full viewer"
+  plt_too_large: "Graphic preview unavailable: file exceeds 50 MB"
+  plt_timeout: "Graphic preview unavailable: PLT render timed out"
+  plt_invalid: "Graphic preview unavailable: could not parse the PLT file"
+  plt_no_strokes: "Graphic preview unavailable: no drawable pen strokes"
   pdf_prev_page: "Previous page"
   pdf_next_page: "Next page"
   pdf_open_viewer: "Open in viewer window"
