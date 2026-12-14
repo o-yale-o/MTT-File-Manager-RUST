@@ -437,33 +437,25 @@ impl eframe::App for ImageViewerApp {
 
         // Poll shell menu worker results (async extraction / lazy submenu loading)
         {
+            use crate::application::context_menu::EXTRACT_ALL_PENDING_ID;
+            use crate::app::operations::context_menu::LateShellMenuResult;
             use crate::infrastructure::shell_menu_worker::ShellMenuResponse;
             while let Ok(response) = self.shell_menu_res_rx.try_recv() {
                 match response {
                     ShellMenuResponse::Ready { request_id, items } => {
-                        let extract_all_pending = self.context_menu.selected_command_id
-                            == Some(crate::application::context_menu::EXTRACT_ALL_PENDING_ID);
-                        if (self.context_menu.is_open || extract_all_pending)
-                            && request_id == self.shell_menu_request_id
-                        {
-                            let ctx_clone = ctx.clone();
-                            self.apply_async_shell_items(items, &ctx_clone);
-                            if extract_all_pending {
-                                if let Some(command_id) =
-                                    crate::app::operations::context_menu::extract_all_shell_command_id(
-                                        &self.context_menu.items,
-                                    )
-                                {
-                                    self.context_menu.selected_command_id = Some(command_id);
-                                    self.context_menu.extract_all_pending_since = None;
-                                } else {
-                                    self.notifications.warning(
-                                        rust_i18n::t!("context_menu.extract_all_unavailable")
-                                            .to_string(),
-                                    );
-                                    self.context_menu.close();
-                                    self.invalidate_context_menu_workers();
-                                }
+                        if request_id == self.shell_menu_request_id {
+                            if self.context_menu.popup_is_visible() {
+                                // The popup is already on screen and its rows
+                                // are final: nothing is appended. Keep the
+                                // result for an "Extract All" click that may
+                                // still be waiting for the Shell command ID.
+                                self.context_menu_late_shell_result =
+                                    Some(LateShellMenuResult::Ready(items));
+                            } else if self.context_menu.is_open
+                                || self.context_menu.selected_command_id
+                                    == Some(EXTRACT_ALL_PENDING_ID)
+                            {
+                                self.apply_shell_menu_ready(items, ctx);
                             }
                         }
                         if request_id == self.shell_menu_request_id {
@@ -476,7 +468,7 @@ impl eframe::App for ImageViewerApp {
                     } => {
                         if request_id == self.shell_menu_request_id {
                             let extract_all_pending = self.context_menu.selected_command_id
-                                == Some(crate::application::context_menu::EXTRACT_ALL_PENDING_ID);
+                                == Some(EXTRACT_ALL_PENDING_ID);
                             if extract_all_pending {
                                 log::debug!("[ShellMenu] Extraction error: {}", message);
                                 self.notifications.warning(
@@ -484,6 +476,14 @@ impl eframe::App for ImageViewerApp {
                                 );
                                 self.context_menu.close();
                                 self.invalidate_context_menu_workers();
+                            } else if self.context_menu.popup_is_visible() {
+                                // Rows of a visible popup are final: remember
+                                // the failure instead of editing the menu. It
+                                // is reported once, and only if the user then
+                                // clicks "Extract All" and waits on it.
+                                log::debug!("[ShellMenu] Extraction error: {}", message);
+                                self.context_menu_late_shell_result =
+                                    Some(LateShellMenuResult::Failed);
                             } else if self.context_menu.is_open {
                                 log::debug!("[ShellMenu] Extraction error: {}", message);
                                 self.notifications.warning(
@@ -556,7 +556,11 @@ impl eframe::App for ImageViewerApp {
             while let Ok(response) = self.open_with_res_rx.try_recv() {
                 match response {
                     OpenWithResponse::Ready { request_id, items } => {
-                        if self.context_menu.is_open && request_id == self.shell_menu_request_id {
+                        // Only a popup that is still waiting takes the rows;
+                        // a visible menu never changes after it appeared.
+                        if self.context_menu.popup_is_deferred()
+                            && request_id == self.shell_menu_request_id
+                        {
                             self.apply_open_with_items(items);
                         }
                         if request_id == self.shell_menu_request_id {
@@ -567,7 +571,9 @@ impl eframe::App for ImageViewerApp {
                         request_id,
                         message,
                     } => {
-                        if self.context_menu.is_open && request_id == self.shell_menu_request_id {
+                        if self.context_menu.popup_is_deferred()
+                            && request_id == self.shell_menu_request_id
+                        {
                             log::debug!("[OpenWith] Association enumeration failed: {}", message);
                             self.apply_open_with_fallback();
                         }
@@ -945,6 +951,14 @@ impl eframe::App for ImageViewerApp {
         if let Some(command) = palette_command {
             self.execute_palette_command(command, ctx);
         }
+
+        // Deferred context-menu popup: the busy cursor is written after every
+        // widget of the frame, so no hover cursor set by a row or button can
+        // override it (the last `set_cursor_icon` of a frame wins).
+        crate::ui::context_menu::apply_popup_cursor_icon(
+            ctx,
+            self.context_menu_popup_waiting(),
+        );
 
         diagnostic_frame.checkpoint("frame_overlays_and_actions");
         // PERF: Log total frame time when slow (helps diagnose post-inactivity freezes)

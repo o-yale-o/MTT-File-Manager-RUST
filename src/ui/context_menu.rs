@@ -4,7 +4,7 @@
 use eframe::egui::{self, Sense};
 use std::cell::RefCell;
 
-pub use crate::application::context_menu::{ContextMenuItem, ContextMenuState};
+pub use crate::application::context_menu::{ContextMenuItem, ContextMenuState, HeldPointerButtons};
 use crate::ui::svg_icons::SvgIconManager;
 
 mod layering;
@@ -36,6 +36,11 @@ fn suppress_tooltips_id() -> egui::Id {
     egui::Id::new("suppress_tooltips_for_context_menu")
 }
 
+/// Id of the menu popup layer.
+fn menu_id() -> egui::Id {
+    egui::Id::new("context_menu")
+}
+
 /// Sets the tooltip suppression flag so item tooltips are hidden while the menu is open.
 pub fn set_tooltip_suppression(ctx: &egui::Context, suppress: bool) {
     ctx.data_mut(|d| d.insert_temp(suppress_tooltips_id(), suppress));
@@ -44,6 +49,59 @@ pub fn set_tooltip_suppression(ctx: &egui::Context, suppress: bool) {
 /// Returns true if tooltips should be suppressed (context menu is open).
 pub fn should_suppress_tooltips(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp(suppress_tooltips_id()).unwrap_or(false))
+}
+
+/// Cursor shown while a right-click popup is still waiting for its items.
+///
+/// `egui::CursorIcon::Wait` is the system busy cursor (egui-winit maps it to
+/// winit's `Wait`, i.e. `IDC_WAIT`); `Progress` would be `IDC_APPSTARTING`.
+pub fn popup_cursor_icon(popup_waiting: bool) -> Option<egui::CursorIcon> {
+    popup_waiting.then_some(egui::CursorIcon::Wait)
+}
+
+/// Applies the busy cursor of a waiting context-menu popup.
+///
+/// `Context::set_cursor_icon` is a plain assignment to the frame's
+/// `PlatformOutput::cursor_icon`, so the last write of a frame wins; every
+/// hover cursor set by a widget earlier in the frame is overwritten here.
+/// Nothing is written once the popup is shown or cancelled, so the busy
+/// cursor never outlives the wait.
+pub fn apply_popup_cursor_icon(ctx: &egui::Context, popup_waiting: bool) {
+    if let Some(icon) = popup_cursor_icon(popup_waiting) {
+        ctx.set_cursor_icon(icon);
+    }
+}
+
+/// Frame bookkeeping while a right-click popup is waiting and nothing is
+/// drawn. Nothing is visible, so neither a submenu hierarchy nor the tooltip
+/// suppression of a previously shown menu may linger (tooltips behave
+/// normally again for as long as the wait lasts).
+pub fn draw_deferred_popup(ctx: &egui::Context) {
+    clear_submenu_hierarchy();
+    set_tooltip_suppression(ctx, false);
+}
+
+/// Whether the user moved on while a right-click popup was still waiting.
+///
+/// The frame that opened the popup is exempt: its own click must not cancel
+/// it. So is the release of a button that was already held when the popup
+/// opened — a touch long-press opens the menu while the finger stays down.
+/// Any other pointer button press or release, or Escape, cancels the wait.
+pub fn popup_cancelled_by_input(
+    input: &egui::InputState,
+    is_opening_frame: bool,
+    held_buttons: HeldPointerButtons,
+) -> bool {
+    if is_opening_frame {
+        return false;
+    }
+    input.key_pressed(egui::Key::Escape)
+        || input.events.iter().any(|event| match event {
+            egui::Event::PointerButton { button, pressed, .. } => {
+                *pressed || !held_buttons.contains(*button)
+            }
+            _ => false,
+        })
 }
 
 /// Operations that can be performed from context menu
@@ -123,6 +181,16 @@ pub fn render_context_menu(
         // CRITICAL: Clear hierarchy when menu is not open
         clear_submenu_hierarchy();
         set_tooltip_suppression(ctx, false);
+        return false;
+    }
+
+    if menu_state.popup_is_deferred() {
+        // "待弹出": the async items have not settled yet. Draw nothing — no
+        // placeholder, no partial menu, no empty frame. At runtime the gate
+        // in `handle_context_menu` (see `operations/context_menu/popup.rs`)
+        // returns before this function and runs the same frame bookkeeping;
+        // this branch only guards direct callers.
+        draw_deferred_popup(ctx);
         return false;
     }
 
@@ -209,7 +277,7 @@ pub fn render_context_menu(
     menu_pos = viewport::clamp_position(screen_rect, menu_pos, expected_height);
 
     // Render the menu popup
-    let menu_id = egui::Id::new("context_menu");
+    let menu_id = menu_id();
     layering::attach_menu(ctx, menu_id, menu_state.origin);
     let response = egui::Area::new(menu_id)
         .fixed_pos(menu_pos)
@@ -873,10 +941,12 @@ mod hover_tests;
 #[cfg(test)]
 mod tests {
     use super::{
-        render_context_menu, reset_submenu_hierarchy_for_new_session, SvgIconManager,
+        apply_popup_cursor_icon, draw_deferred_popup, menu_id, popup_cancelled_by_input,
+        popup_cursor_icon, render_context_menu, reset_submenu_hierarchy_for_new_session,
+        set_tooltip_suppression, should_suppress_tooltips, SvgIconManager, HeldPointerButtons,
         SUBMENU_HIERARCHY,
     };
-    use crate::application::context_menu::ContextMenuState;
+    use crate::application::context_menu::{ContextMenuItem, ContextMenuState};
     use eframe::egui;
 
     #[test]
@@ -885,6 +955,7 @@ mod tests {
         let mut icons = SvgIconManager::new();
         let mut state = ContextMenuState::default();
         state.open(egui::Pos2::ZERO, None, Vec::new(), true);
+        state.mark_popup_shown();
 
         let input = egui::RawInput {
             events: vec![egui::Event::PointerButton {
@@ -918,6 +989,245 @@ mod tests {
 
         reset_submenu_hierarchy_for_new_session(&mut state);
 
+        SUBMENU_HIERARCHY.with(|hierarchy| assert!(hierarchy.borrow().is_empty()));
+    }
+
+    /// A menu as `populate_context_menu` leaves it while the Shell items are
+    /// still being extracted.
+    fn waiting_menu() -> ContextMenuState {
+        let mut state = ContextMenuState::default();
+        state.open(egui::pos2(120.0, 80.0), None, Vec::new(), true);
+        state.items = vec![
+            ContextMenuItem::new(-20, "Open"),
+            ContextMenuItem::separator(),
+            ContextMenuItem {
+                id: -200,
+                text: "Loading…".to_string(),
+                is_enabled: false,
+                is_loading_placeholder: true,
+                ..Default::default()
+            },
+        ];
+        state.partition_items();
+        state
+    }
+
+    #[test]
+    fn deferred_popup_is_not_drawn_while_items_are_still_loading() {
+        let ctx = egui::Context::default();
+        let mut icons = SvgIconManager::new();
+        let mut state = waiting_menu();
+
+        for _ in 0..3 {
+            // Direct call: exercises the safety net of `render_context_menu`
+            // (at runtime the gate in `handle_context_menu` returns earlier
+            // and runs the same `draw_deferred_popup` bookkeeping).
+            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+                render_context_menu(ui.ctx(), &mut state, &mut icons);
+            });
+
+            assert!(state.is_open, "the wait keeps the menu session alive");
+            assert!(state.popup_is_deferred());
+            assert_eq!(
+                ctx.memory(|memory| memory.area_rect(menu_id())),
+                None,
+                "no placeholder, partial menu, or empty frame may be painted"
+            );
+            assert!(
+                !should_suppress_tooltips(&ctx),
+                "nothing is visible, so tooltips behave normally"
+            );
+        }
+    }
+
+    #[test]
+    fn popup_is_painted_at_the_recorded_position_only_once_it_is_shown() {
+        let ctx = egui::Context::default();
+        let mut icons = SvgIconManager::new();
+        let mut state = waiting_menu();
+
+        // The pending rows land while the popup is still hidden.
+        state.items.truncate(2);
+        state.items.push(ContextMenuItem::new(41, "Shell command A"));
+        state.items.push(ContextMenuItem::new(42, "Shell command B"));
+        state.mark_popup_shown();
+
+        // egui paints an Area from its second frame on (invisible sizing pass).
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            render_context_menu(ui.ctx(), &mut state, &mut icons);
+        });
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            render_context_menu(ui.ctx(), &mut state, &mut icons);
+        });
+
+        let rect = ctx
+            .memory(|memory| memory.area_rect(menu_id()))
+            .expect("the complete menu is painted");
+        assert_eq!(rect.min, egui::pos2(120.0, 80.0), "the anchor is the right-click position");
+        assert!(state.popup_is_visible());
+        assert!(should_suppress_tooltips(&ctx));
+    }
+
+    #[test]
+    fn busy_cursor_wins_over_earlier_hover_cursors_and_leaves_no_residue() {
+        let ctx = egui::Context::default();
+
+        // A widget earlier in the frame asked for a pointer cursor; the
+        // popup cursor is applied last, so it wins within the same frame.
+        let waiting_frame = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            apply_popup_cursor_icon(ui.ctx(), true);
+        });
+        assert_eq!(
+            waiting_frame.platform_output.cursor_icon,
+            egui::CursorIcon::Wait
+        );
+        assert_eq!(popup_cursor_icon(true), Some(egui::CursorIcon::Wait));
+
+        // Once the popup is shown or cancelled nothing is written, so the
+        // normal hover cursor is restored.
+        let shown_frame = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            apply_popup_cursor_icon(ui.ctx(), false);
+        });
+        assert_eq!(
+            shown_frame.platform_output.cursor_icon,
+            egui::CursorIcon::PointingHand
+        );
+        let idle_frame = ctx.run_ui(egui::RawInput::default(), |ui| {
+            apply_popup_cursor_icon(ui.ctx(), false);
+        });
+        assert_eq!(
+            idle_frame.platform_output.cursor_icon,
+            egui::CursorIcon::Default
+        );
+        assert_eq!(popup_cursor_icon(false), None);
+    }
+
+    /// Runs one egui frame with `events` and evaluates the wait's cancel rule.
+    fn cancelled(
+        events: Vec<egui::Event>,
+        is_opening_frame: bool,
+        held_buttons: HeldPointerButtons,
+    ) -> bool {
+        let mut cancelled = false;
+        let _ = egui::Context::default().run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                cancelled = ui.ctx().input(|input| {
+                    popup_cancelled_by_input(input, is_opening_frame, held_buttons)
+                });
+            },
+        );
+        cancelled
+    }
+
+    fn button(button: egui::PointerButton, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos: egui::Pos2::ZERO,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn escape() -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// The primary button is still down: a touch long-press opened the menu.
+    const FINGER_DOWN: HeldPointerButtons = HeldPointerButtons::holding(egui::PointerButton::Primary);
+    const NOTHING_HELD: HeldPointerButtons = HeldPointerButtons::empty();
+
+    #[test]
+    fn opening_frame_never_cancels_its_own_click() {
+        // A mouse right-click opens the menu on its release, in that frame.
+        assert!(!cancelled(
+            vec![button(egui::PointerButton::Secondary, false)],
+            true,
+            NOTHING_HELD
+        ));
+        assert!(!cancelled(vec![escape()], true, NOTHING_HELD));
+        assert!(!cancelled(vec![button(egui::PointerButton::Primary, false)], true, FINGER_DOWN));
+    }
+
+    #[test]
+    fn escape_cancels_a_waiting_popup() {
+        assert!(cancelled(vec![escape()], false, NOTHING_HELD));
+    }
+
+    #[test]
+    fn lifting_the_finger_of_the_touch_long_press_does_not_cancel() {
+        // egui-winit turns Touch Ended into a primary release + PointerGone.
+        assert!(!cancelled(
+            vec![
+                button(egui::PointerButton::Primary, false),
+                egui::Event::PointerGone,
+            ],
+            false,
+            FINGER_DOWN
+        ));
+        assert!(!cancelled(
+            vec![egui::Event::PointerMoved(egui::pos2(5.0, 5.0))],
+            false,
+            FINGER_DOWN
+        ));
+    }
+
+    #[test]
+    fn releasing_a_button_that_was_not_held_cancels() {
+        // The right button was not held when the popup opened.
+        assert!(cancelled(
+            vec![button(egui::PointerButton::Primary, false)],
+            false,
+            NOTHING_HELD
+        ));
+        assert!(cancelled(
+            vec![button(egui::PointerButton::Secondary, false)],
+            false,
+            FINGER_DOWN
+        ));
+    }
+
+    #[test]
+    fn any_new_press_cancels_even_for_a_formerly_held_button() {
+        assert!(cancelled(
+            vec![button(egui::PointerButton::Primary, true)],
+            false,
+            FINGER_DOWN
+        ));
+        assert!(cancelled(
+            vec![button(egui::PointerButton::Secondary, true)],
+            false,
+            NOTHING_HELD
+        ));
+    }
+
+    #[test]
+    fn a_quiet_frame_keeps_waiting() {
+        assert!(!cancelled(Vec::new(), false, NOTHING_HELD));
+        assert!(!cancelled(Vec::new(), false, FINGER_DOWN));
+    }
+
+    #[test]
+    fn waiting_popup_frame_restores_tooltips_suppressed_by_a_previous_menu() {
+        // "Menu visible, right-click a new target": the previous menu left
+        // the suppression flag on; nothing is visible during the wait.
+        let ctx = egui::Context::default();
+        set_tooltip_suppression(&ctx, true);
+
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| draw_deferred_popup(ui.ctx()));
+
+        assert!(!should_suppress_tooltips(&ctx));
         SUBMENU_HIERARCHY.with(|hierarchy| assert!(hierarchy.borrow().is_empty()));
     }
 }

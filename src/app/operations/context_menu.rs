@@ -9,6 +9,9 @@ mod local_open;
 pub(crate) use local_open::app_icon_texture;
 mod new_submenu;
 mod open_with;
+mod popup;
+
+pub use popup::LateShellMenuResult;
 
 use crate::app::state::ImageViewerApp;
 use crate::domain::network_path::{is_network_location_root, unc_server_name};
@@ -332,6 +335,8 @@ impl ImageViewerApp {
         self.shell_menu_loading = false;
         self.open_with_loading = false;
         self.context_menu_workers_active = false;
+        // A result stashed for a popup that is already gone is obsolete.
+        self.context_menu_late_shell_result = None;
     }
 
     pub(crate) fn supersede_context_menu_background_work(&self) {
@@ -1093,10 +1098,10 @@ impl ImageViewerApp {
                 insert_extract_all_pending_item(&mut items);
             }
 
-            // Add a loading placeholder for the pending shell items. The items
-            // land once they arrive; the placeholder only keeps the menu from
-            // jumping while they enumerate. Its label mirrors the target
-            // layout: flat → "Loading…", submenu → "Show more options".
+            // Add a loading placeholder for the pending shell items. The popup
+            // stays hidden ("待弹出", see `popup.rs`) until they land, so it is
+            // never painted as a half-loaded menu. Its label mirrors the
+            // target layout: flat → "Loading…", submenu → "Show more options".
             if shell_sent {
                 let flat = !self.context_menu_show_more_submenu();
                 items.push(ContextMenuItem::separator());
@@ -1269,6 +1274,7 @@ impl ImageViewerApp {
 
         let mut pending_open_with_submenu_load = None;
         let flat_shell = !self.context_menu_show_more_submenu();
+        let popup_is_deferred = self.context_menu.popup_is_deferred();
         let items = &mut self.context_menu.items;
 
         // Remove the Open with placeholder before inserting the real item
@@ -1300,8 +1306,12 @@ impl ImageViewerApp {
                     }
                     items[index] = open_with;
                     // The native submenu is already usable even if direct
-                    // association enumeration is still running.
-                    self.open_with_loading = false;
+                    // association enumeration is still running. While the
+                    // popup is still deferred, keep waiting for that
+                    // enumeration so the menu appears once, complete.
+                    if !popup_is_deferred {
+                        self.open_with_loading = false;
+                    }
                 }
             } else if let Some(idx) = items.iter().position(|i| i.id == -21) {
                 if needs_submenu_load {

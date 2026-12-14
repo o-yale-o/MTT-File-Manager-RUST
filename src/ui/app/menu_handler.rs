@@ -404,6 +404,16 @@ fn apply_cloud_files_pin(
 }
 
 pub fn handle_context_menu(app: &mut ImageViewerApp, ctx: &egui::Context) {
+    // 0. "待弹出" gate: a right-click popup stays hidden until its async
+    //    items settle, the fallback delay elapses, or the wait is cancelled.
+    if app.resolve_context_menu_popup(ctx) {
+        return;
+    }
+
+    // 0b. "Extract All" clicked on a fallback popup: apply a Shell result
+    //     that arrived after that popup was already shown.
+    app.apply_late_shell_menu_result(ctx);
+
     // 1. Render the menu (ui construction)
     let mut context_menu = std::mem::take(&mut app.context_menu);
 

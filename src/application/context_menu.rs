@@ -198,6 +198,122 @@ impl std::fmt::Debug for ContextMenuItem {
     }
 }
 
+/// How long a right-click popup may wait for slow Shell extensions before it
+/// falls back to the menu items that are already ready.
+pub const CONTEXT_MENU_POPUP_FALLBACK_DELAY: std::time::Duration =
+    std::time::Duration::from_millis(1500);
+
+/// The listings the right-click happened in. Any change while the popup is
+/// still waiting means the user left that list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContextMenuPopupContext {
+    pub active_path: String,
+    pub inactive_path: Option<String>,
+    pub settings_window_open: bool,
+}
+
+/// Pointer buttons that are still held when a popup opens. A touch
+/// long-press opens the menu while the finger stays down, so releasing it is
+/// the end of the opening gesture, not a new click that cancels the wait.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HeldPointerButtons([bool; 5]);
+
+impl HeldPointerButtons {
+    pub const fn empty() -> Self {
+        Self([false; 5])
+    }
+
+    /// Only `button` held.
+    pub const fn holding(button: egui::PointerButton) -> Self {
+        let mut held = Self::empty();
+        held.0[button as usize] = true;
+        held
+    }
+
+    /// The buttons currently down; ones released this frame do not count.
+    pub fn from_pointer(pointer: &egui::PointerState) -> Self {
+        Self([
+            pointer.button_down(egui::PointerButton::Primary),
+            pointer.button_down(egui::PointerButton::Secondary),
+            pointer.button_down(egui::PointerButton::Middle),
+            pointer.button_down(egui::PointerButton::Extra1),
+            pointer.button_down(egui::PointerButton::Extra2),
+        ])
+    }
+
+    pub fn contains(&self, button: egui::PointerButton) -> bool {
+        self.0[button as usize]
+    }
+}
+
+/// "待弹出" state: the menu is logically open but stays hidden until its
+/// asynchronous items settle (see [`decide_context_menu_popup`]).
+#[derive(Clone, Debug)]
+pub struct ContextMenuPopupWait {
+    /// When the right-click happened; anchors the fallback timeout.
+    pub since: std::time::Instant,
+    /// egui frame of the first gate evaluation, i.e. the frame that received
+    /// the opening right-click. Its own pointer events never cancel the wait.
+    pub opened_on_frame: Option<u64>,
+    /// Buttons already held on that opening frame (touch long-press). Their
+    /// release is ignored; any other pointer button press or release cancels.
+    pub held_buttons: HeldPointerButtons,
+    /// Listings on screen when the wait began.
+    pub context: Option<ContextMenuPopupContext>,
+}
+
+impl Default for ContextMenuPopupWait {
+    fn default() -> Self {
+        Self {
+            since: std::time::Instant::now(),
+            opened_on_frame: None,
+            held_buttons: HeldPointerButtons::empty(),
+            context: None,
+        }
+    }
+}
+
+/// Whether asynchronous menu items (Shell extension items, "Open with"
+/// associations) are still being extracted for the current menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AsyncMenuLoad {
+    Loading,
+    Ready,
+}
+
+/// What the app should do with a deferred context-menu popup this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContextMenuPopupDecision {
+    /// Keep the menu hidden; nothing is drawn.
+    Wait,
+    /// Every item is ready: show the complete menu.
+    ShowComplete,
+    /// The fallback delay elapsed: show only the items that are ready.
+    ShowReadyItems,
+    /// The user moved on; the popup must never appear for this request.
+    Cancel,
+}
+
+/// Pure decision for the deferred context-menu popup.
+///
+/// A cancellation always wins, an unfinished load keeps waiting until the
+/// fallback delay elapses, and only then are the ready items shown instead.
+pub fn decide_context_menu_popup(
+    load: AsyncMenuLoad,
+    waited: std::time::Duration,
+    cancelled: bool,
+) -> ContextMenuPopupDecision {
+    if cancelled {
+        ContextMenuPopupDecision::Cancel
+    } else if load == AsyncMenuLoad::Ready {
+        ContextMenuPopupDecision::ShowComplete
+    } else if waited >= CONTEXT_MENU_POPUP_FALLBACK_DELAY {
+        ContextMenuPopupDecision::ShowReadyItems
+    } else {
+        ContextMenuPopupDecision::Wait
+    }
+}
+
 /// Context menu state
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ContextMenuOrigin {
@@ -258,6 +374,10 @@ pub struct ContextMenuState {
     pub loading_submenu_ids: HashSet<i32>,
     /// Signals that a newly opened menu must discard hover state from the prior session.
     submenu_reset_pending: bool,
+
+    /// "待弹出": set by every open, so the menu stays hidden until its
+    /// asynchronous items settle. `None` once the popup has been shown.
+    pub deferred: Option<ContextMenuPopupWait>,
 }
 
 impl Default for ContextMenuState {
@@ -285,6 +405,7 @@ impl Default for ContextMenuState {
             pending_load_item: None,
             loading_submenu_ids: HashSet::new(),
             submenu_reset_pending: false,
+            deferred: None,
         }
     }
 }
@@ -293,6 +414,22 @@ impl ContextMenuState {
     /// Creates a new context menu state
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// True while the menu is logically open but must not be drawn yet.
+    pub fn popup_is_deferred(&self) -> bool {
+        self.is_open && self.deferred.is_some()
+    }
+
+    /// True once the popup is on screen. The rows of a visible menu are
+    /// final: late worker results never change them.
+    pub fn popup_is_visible(&self) -> bool {
+        self.is_open && self.deferred.is_none()
+    }
+
+    /// Ends the wait: the menu is drawn from now on with its current rows.
+    pub fn mark_popup_shown(&mut self) {
+        self.deferred = None;
     }
 
     /// Opens the context menu at the specified position
@@ -305,6 +442,7 @@ impl ContextMenuState {
     ) {
         self.is_open = true;
         self.submenu_reset_pending = true;
+        self.deferred = Some(ContextMenuPopupWait::default());
         self.position = position;
         self.item_index = item_index;
         self.target_paths = target_paths;
@@ -340,6 +478,7 @@ impl ContextMenuState {
     ) {
         self.is_open = true;
         self.submenu_reset_pending = true;
+        self.deferred = Some(ContextMenuPopupWait::default());
         self.position = position;
         self.item_index = None;
         self.target_paths = target_paths;
@@ -380,6 +519,7 @@ impl ContextMenuState {
         self.pending_load_item = None;
         self.loading_submenu_ids.clear();
         self.submenu_reset_pending = false;
+        self.deferred = None;
     }
 
     /// Recompute primary/secondary/overflow index partitions.
@@ -587,5 +727,176 @@ mod tests {
         state.extract_all_pending_since = Some(std::time::Instant::now());
         state.close();
         assert!(state.extract_all_pending_since.is_none());
+    }
+
+    #[test]
+    fn popup_waits_while_items_are_still_loading() {
+        use super::{
+            decide_context_menu_popup, AsyncMenuLoad, ContextMenuPopupDecision,
+            CONTEXT_MENU_POPUP_FALLBACK_DELAY,
+        };
+
+        assert_eq!(
+            decide_context_menu_popup(AsyncMenuLoad::Loading, std::time::Duration::ZERO, false),
+            ContextMenuPopupDecision::Wait
+        );
+        assert_eq!(
+            decide_context_menu_popup(
+                AsyncMenuLoad::Loading,
+                CONTEXT_MENU_POPUP_FALLBACK_DELAY - std::time::Duration::from_millis(1),
+                false
+            ),
+            ContextMenuPopupDecision::Wait
+        );
+    }
+
+    #[test]
+    fn popup_shows_the_complete_menu_once_every_item_is_ready() {
+        use super::{decide_context_menu_popup, AsyncMenuLoad, ContextMenuPopupDecision};
+
+        assert_eq!(
+            decide_context_menu_popup(AsyncMenuLoad::Ready, std::time::Duration::ZERO, false),
+            ContextMenuPopupDecision::ShowComplete
+        );
+        // Even past the fallback delay, a ready menu is always complete.
+        assert_eq!(
+            decide_context_menu_popup(
+                AsyncMenuLoad::Ready,
+                super::CONTEXT_MENU_POPUP_FALLBACK_DELAY * 2,
+                false
+            ),
+            ContextMenuPopupDecision::ShowComplete
+        );
+    }
+
+    #[test]
+    fn popup_falls_back_to_ready_items_after_the_delay() {
+        use super::{
+            decide_context_menu_popup, AsyncMenuLoad, ContextMenuPopupDecision,
+            CONTEXT_MENU_POPUP_FALLBACK_DELAY,
+        };
+
+        assert_eq!(
+            decide_context_menu_popup(AsyncMenuLoad::Loading, CONTEXT_MENU_POPUP_FALLBACK_DELAY, false),
+            ContextMenuPopupDecision::ShowReadyItems
+        );
+    }
+
+    #[test]
+    fn cancelled_popup_never_shows_even_when_ready_or_timed_out() {
+        use super::{decide_context_menu_popup, AsyncMenuLoad, ContextMenuPopupDecision};
+
+        for (load, waited) in [
+            (AsyncMenuLoad::Loading, std::time::Duration::ZERO),
+            (AsyncMenuLoad::Ready, std::time::Duration::ZERO),
+            (
+                AsyncMenuLoad::Loading,
+                super::CONTEXT_MENU_POPUP_FALLBACK_DELAY * 2,
+            ),
+        ] {
+            assert_eq!(
+                decide_context_menu_popup(load, waited, true),
+                ContextMenuPopupDecision::Cancel,
+                "a cancelled popup must never show ({load:?}, {waited:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn every_open_defers_the_popup_until_it_is_marked_shown_or_closed() {
+        let mut state = ContextMenuState::default();
+        assert!(!state.popup_is_deferred());
+        assert!(!state.popup_is_visible());
+
+        for opener in 0..3 {
+            match opener {
+                0 => state.open(eframe::egui::Pos2::ZERO, None, Vec::new(), true),
+                1 => state.open_for_sidebar_tree(eframe::egui::Pos2::ZERO, "C:\\Folder".into()),
+                _ => state.open_for_global_search(eframe::egui::Pos2::ZERO, Vec::new(), false),
+            }
+            assert!(state.is_open);
+            assert!(state.popup_is_deferred(), "a fresh right-click waits");
+            assert!(!state.popup_is_visible(), "nothing is drawn while waiting");
+
+            state.mark_popup_shown();
+            assert!(!state.popup_is_deferred());
+            assert!(state.popup_is_visible(), "the shown menu is on screen");
+        }
+
+        // Re-opening while a popup is already visible defers the new one again.
+        state.open(eframe::egui::Pos2::ZERO, None, Vec::new(), true);
+        assert!(state.popup_is_deferred());
+
+        state.close();
+        assert!(!state.is_open);
+        assert!(!state.popup_is_deferred());
+        assert!(!state.popup_is_visible());
+        assert!(state.deferred.is_none(), "closing drops the pending popup");
+    }
+
+    #[test]
+    fn popup_is_visible_only_between_its_show_and_its_close() {
+        // The poll code applies worker results only while the popup is NOT
+        // visible, so these three states are the whole "rows are final" rule:
+        // waiting (rows may still grow), shown (rows final), closed.
+        let mut state = ContextMenuState::default();
+        state.open(eframe::egui::Pos2::ZERO, None, Vec::new(), false);
+        assert!(state.popup_is_deferred(), "waiting: rows may still arrive");
+        assert!(!state.popup_is_visible());
+        state.mark_popup_shown();
+        assert!(state.popup_is_visible(), "shown: rows are final");
+        assert!(!state.popup_is_deferred());
+        state.close();
+        assert!(!state.popup_is_visible());
+        assert!(!state.popup_is_deferred());
+    }
+
+    #[test]
+    fn held_buttons_follow_the_pointer_and_ignore_released_ones() {
+        use super::HeldPointerButtons;
+        use eframe::egui;
+
+        assert_eq!(HeldPointerButtons::default(), HeldPointerButtons::empty());
+        assert!(!HeldPointerButtons::empty().contains(egui::PointerButton::Primary));
+
+        let ctx = egui::Context::default();
+        let mut held = HeldPointerButtons::empty();
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                events: vec![
+                    egui::Event::PointerButton {
+                        pos: egui::Pos2::ZERO,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos: egui::Pos2::ZERO,
+                        button: egui::PointerButton::Middle,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    // Released this frame: not held anymore.
+                    egui::Event::PointerButton {
+                        pos: egui::Pos2::ZERO,
+                        button: egui::PointerButton::Middle,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                held = ui
+                    .ctx()
+                    .input(|input| HeldPointerButtons::from_pointer(&input.pointer));
+            },
+        );
+        assert!(held.contains(egui::PointerButton::Primary));
+        assert!(
+            !held.contains(egui::PointerButton::Middle),
+            "a button released on the same frame is not held"
+        );
+        assert!(!held.contains(egui::PointerButton::Secondary));
     }
 }
