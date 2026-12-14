@@ -27,6 +27,19 @@ pub fn format_date(timestamp: u64) -> String {
     format_date_with_format(timestamp, date_format())
 }
 
+/// Same as [`format_date`], but precise to the second (hover tooltips).
+pub fn format_date_with_seconds(timestamp: u64) -> String {
+    if timestamp == 0 {
+        return t!("file_info.unknown_date").to_string();
+    }
+
+    if let Some(local_time) = unix_timestamp_to_local_system_time(timestamp) {
+        return format_system_time(&local_time, date_format(), true);
+    }
+
+    format_date_utc(timestamp, date_format(), true)
+}
+
 /// Format source metadata at display time, so cached values follow preference changes.
 pub fn format_metadata_date(text: &str) -> String {
     date_format()
@@ -47,11 +60,11 @@ pub(crate) fn format_date_with_format(timestamp: u64, date_format: DateFormat) -
     }
 
     if let Some(local_time) = unix_timestamp_to_local_system_time(timestamp) {
-        return format_system_time(&local_time, date_format);
+        return format_system_time(&local_time, date_format, false);
     }
 
     // Fallback if Windows local-time conversion fails for any reason.
-    format_date_utc(timestamp, date_format)
+    format_date_utc(timestamp, date_format, false)
 }
 
 pub(crate) fn format_filetime_with_format(ticks: u64, format: DateFormat) -> String {
@@ -63,22 +76,36 @@ pub(crate) fn format_filetime_with_format(ticks: u64, format: DateFormat) -> Str
         dwHighDateTime: (ticks >> 32) as u32,
     };
     if let Some(local_time) = filetime_to_local_system_time(&time) {
-        return format_system_time(&local_time, format);
+        return format_system_time(&local_time, format, false);
     }
     t!("file_info.unknown_date").to_string()
 }
 
-fn format_system_time(time: &SYSTEMTIME, format: DateFormat) -> String {
-    format!(
-        "{} {:02}:{:02}",
-        format.format(
-            i64::from(time.wYear),
-            i64::from(time.wMonth),
-            i64::from(time.wDay)
-        ),
-        time.wHour,
-        time.wMinute
-    )
+fn format_system_time(time: &SYSTEMTIME, format: DateFormat, with_seconds: bool) -> String {
+    if with_seconds {
+        format!(
+            "{} {:02}:{:02}:{:02}",
+            format.format(
+                i64::from(time.wYear),
+                i64::from(time.wMonth),
+                i64::from(time.wDay)
+            ),
+            time.wHour,
+            time.wMinute,
+            time.wSecond
+        )
+    } else {
+        format!(
+            "{} {:02}:{:02}",
+            format.format(
+                i64::from(time.wYear),
+                i64::from(time.wMonth),
+                i64::from(time.wDay)
+            ),
+            time.wHour,
+            time.wMinute
+        )
+    }
 }
 
 fn unix_timestamp_to_local_system_time(timestamp: u64) -> Option<SYSTEMTIME> {
@@ -115,15 +142,17 @@ fn filetime_to_local_system_time(file_time: &FILETIME) -> Option<SYSTEMTIME> {
     }
 }
 
-fn format_date_utc(timestamp: u64, date_format: DateFormat) -> String {
+fn format_date_utc(timestamp: u64, date_format: DateFormat, with_seconds: bool) -> String {
     const SECONDS_IN_DAY: u64 = 86_400;
     let days_since_epoch = (timestamp / SECONDS_IN_DAY) as i64;
     let seconds_of_day = timestamp % SECONDS_IN_DAY;
 
     let hour = (seconds_of_day / 3600) % 24;
     let minute = (seconds_of_day / 60) % 60;
+    let second = seconds_of_day % 60;
 
     // Howard Hinnant civil_from_days algorithm (Unix epoch days -> Y/M/D)
+    let days_since_epoch = (timestamp / SECONDS_IN_DAY) as i64;
     let z = days_since_epoch + 719468;
     let era = (if z >= 0 { z } else { z - 146096 }) / 146097;
     let doe = z - era * 146097; // [0, 146096]
@@ -134,6 +163,16 @@ fn format_date_utc(timestamp: u64, date_format: DateFormat) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     y += if m <= 2 { 1 } else { 0 };
+
+    if with_seconds {
+        return format!(
+            "{} {:02}:{:02}:{:02}",
+            date_format.format(y, m, d),
+            hour,
+            minute,
+            second
+        );
+    }
 
     format!("{} {:02}:{:02}", date_format.format(y, m, d), hour, minute)
 }
@@ -186,15 +225,19 @@ mod tests {
     #[test]
     fn format_date_utc_handles_known_dates() {
         assert_eq!(
-            format_date_utc(1760097600, DateFormat::DayMonthYear),
+            format_date_utc(1760097600, DateFormat::DayMonthYear, false),
             "10/10/2025 12:00"
         );
         assert_eq!(
-            format_date_utc(1770638400, DateFormat::DayMonthYear),
+            format_date_utc(1760097600, DateFormat::DayMonthYear, true),
+            "10/10/2025 12:00:00"
+        );
+        assert_eq!(
+            format_date_utc(1770638400, DateFormat::DayMonthYear, false),
             "09/02/2026 12:00"
         );
         assert_eq!(
-            format_date_utc(1770465600, DateFormat::DayMonthYear),
+            format_date_utc(1770465600, DateFormat::DayMonthYear, false),
             "07/02/2026 12:00"
         );
     }
@@ -202,19 +245,23 @@ mod tests {
     #[test]
     fn format_date_utc_handles_leap_day() {
         assert_eq!(
-            format_date_utc(1709221500, DateFormat::DayMonthYear),
+            format_date_utc(1709221500, DateFormat::DayMonthYear, false),
             "29/02/2024 15:45"
+        );
+        assert_eq!(
+            format_date_utc(1709221500, DateFormat::DayMonthYear, true),
+            "29/02/2024 15:45:00"
         );
     }
 
     #[test]
     fn date_formats_apply_to_local_time_and_utc_fallback() {
         assert_eq!(
-            format_date_utc(1709221500, DateFormat::MonthDayYear),
+            format_date_utc(1709221500, DateFormat::MonthDayYear, false),
             "02/29/2024 15:45"
         );
         assert_eq!(
-            format_date_utc(1709221500, DateFormat::YearMonthDay),
+            format_date_utc(1709221500, DateFormat::YearMonthDay, false),
             "2024-02-29 15:45"
         );
         let local = super::unix_timestamp_to_local_system_time(1709221500).unwrap();

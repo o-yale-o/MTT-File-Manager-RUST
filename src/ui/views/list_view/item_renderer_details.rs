@@ -150,14 +150,18 @@ pub(crate) fn render_item_tooltip(
                                 };
                                 let date_val = if is_recycle_bin {
                                     if item.modified > 0 {
-                                        format_date(item.modified)
+                                        crate::infrastructure::windows::format_date_with_seconds(
+                                            item.modified,
+                                        )
                                     } else {
                                         item.deletion_date()
                                             .map(crate::infrastructure::windows::format_metadata_date)
                                             .unwrap_or_else(|| "-".to_string())
                                     }
                                 } else {
-                                    format_date(item.modified)
+                                    crate::infrastructure::windows::format_date_with_seconds(
+                                        item.modified,
+                                    )
                                 };
                                 crate::ui::views::file_tooltip::info_row(ui, &date_lbl, &date_val);
                                 if !is_recycle_bin {
@@ -165,7 +169,9 @@ pub(crate) fn render_item_tooltip(
                                         crate::ui::views::file_tooltip::info_row(
                                             ui,
                                             &t!("file_info.date_created"),
-                                            &format_date(created),
+                                            &crate::infrastructure::windows::format_date_with_seconds(
+                                                created,
+                                            ),
                                         );
                                     }
                                 }

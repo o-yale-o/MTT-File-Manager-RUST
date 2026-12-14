@@ -76,7 +76,7 @@ pub(super) fn render(
                         crate::ui::views::file_tooltip::info_row(
                             ui,
                             &t!("file_info.date_modified"),
-                            &crate::infrastructure::windows::format_date(modified_ts),
+                            &crate::infrastructure::windows::format_date_with_seconds(modified_ts),
                         );
                         if let Some(created_ts) =
                             app.global_search.created_ts_for_index(source_index)
@@ -84,7 +84,9 @@ pub(super) fn render(
                             crate::ui::views::file_tooltip::info_row(
                                 ui,
                                 &t!("file_info.date_created"),
-                                &crate::infrastructure::windows::format_date(created_ts),
+                                &crate::infrastructure::windows::format_date_with_seconds(
+                                    created_ts,
+                                ),
                             );
                         }
                         render_tags(ui, app, tag_ids);

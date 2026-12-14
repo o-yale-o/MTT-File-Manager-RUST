@@ -261,7 +261,7 @@ pub(super) fn render_grid_item(
                                         (
                                             t!("list_view.date_deleted").to_string(),
                                             if item.modified > 0 {
-                                                crate::infrastructure::windows::format_date(
+                                                crate::infrastructure::windows::format_date_with_seconds(
                                                     item.modified,
                                                 )
                                             } else {
@@ -273,7 +273,7 @@ pub(super) fn render_grid_item(
                                     } else {
                                         (
                                             t!("list_view.date_modified").to_string(),
-                                            crate::infrastructure::windows::format_date(
+                                            crate::infrastructure::windows::format_date_with_seconds(
                                                 item.modified,
                                             ),
                                         )
@@ -286,7 +286,7 @@ pub(super) fn render_grid_item(
                                             crate::ui::views::file_tooltip::info_row(
                                                 ui,
                                                 &t!("file_info.date_created"),
-                                                &crate::infrastructure::windows::format_date(
+                                                &crate::infrastructure::windows::format_date_with_seconds(
                                                     created,
                                                 ),
                                             );
