@@ -17,6 +17,7 @@ mod viewer_launch;
 pub mod xlsx_preview;
 pub mod text_preview;
 mod fold;
+mod file_stamp;
 mod text_kind;
 pub mod utils;
 pub mod video_preview;
@@ -70,6 +71,8 @@ pub fn render_preview_panel(
     tag_folder_count: Option<usize>,
     tag_file_count: Option<usize>,
     computer_storage: Option<(u64, u64)>,
+    file_version_rows: Option<&[(String, String)]>,
+    is_file_version_loading: bool,
 ) -> Option<PreviewPanelAction> {
     // Metadata is processed asynchronously; when it arrives, metadata will be Some(...)
     let mut action = None;
@@ -219,6 +222,9 @@ pub fn render_preview_panel(
         PreviewKind::MaybePlt | PreviewKind::MaybeText | PreviewKind::Fallback => {}
     }
 
+    // Set inside the visual decision below; read after the closure when
+    // rendering the info table.
+    let mut preview_is_fallback = false;
     ui.vertical_centered(|ui| {
         ui.add_space(20.0);
 
@@ -268,8 +274,7 @@ pub fn render_preview_panel(
             }
         };
 
-        match visual {
-            Visual::Gif => {
+        match visual {            Visual::Gif => {
                 if let Some(gif_player) = selected_gif {
                     render_gif_preview(ui, file, gif_player, texture.as_ref(), svg_manager);
                 }
@@ -300,6 +305,7 @@ pub fn render_preview_panel(
                 }
             }
             Visual::Fallback => {
+                preview_is_fallback = true;
                 if let Some(act) = render_fallback(
                     ui,
                     file,
@@ -336,6 +342,9 @@ pub fn render_preview_panel(
         file_hash_status,
         is_file_hash_loading,
         computer_storage,
+        preview_is_fallback,
+        file_version_rows,
+        is_file_version_loading,
     ) {
         action = Some(act);
     }

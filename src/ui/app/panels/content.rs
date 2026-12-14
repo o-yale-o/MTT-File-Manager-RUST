@@ -171,6 +171,26 @@ pub(super) fn render_preview_panel_layout(
                             let is_file_hash_loading =
                                 app.file_hash_loading.contains(&file.path);
 
+                            // Version-resource ("详细信息") rows: keyed by
+                            // (path, mtime, size) — a replaced file never
+                            // serves stale rows because the key mismatches.
+                            let can_show_version_info =
+                                crate::app::file_version_info::can_show_file_version_info(&file);
+                            let file_version_rows = if can_show_version_info {
+                                let status =
+                                    crate::app::file_version_info::file_version_status(&file);
+                                crate::app::file_version_info::selected_version_rows(
+                                    &app.selected_file_version,
+                                    &file.path,
+                                    status,
+                                )
+                            } else {
+                                app.selected_file_version = None;
+                                None
+                            };
+                            let is_file_version_loading =
+                                app.file_version_loading.contains(&file.path);
+
                             // This PC details panel: aggregated fixed-drive storage
                             // (used, total) from the background-refreshed cache.
                             let computer_storage = if app.navigation_state.is_computer_view {
@@ -232,6 +252,8 @@ pub(super) fn render_preview_panel_layout(
                                 tag_folder_count,
                                 tag_file_count,
                                 computer_storage,
+                                file_version_rows.map(|r| r.as_slice()),
+                                is_file_version_loading,
                             );
 
                             if let Some(act) = action {
@@ -241,6 +263,9 @@ pub(super) fn render_preview_panel_layout(
                                     }
                                     PreviewPanelAction::CalculateFileHash(path) => {
                                         app.enqueue_file_hash_for_selected(path);
+                                    }
+                                    PreviewPanelAction::LoadFileVersion(path) => {
+                                        app.enqueue_file_version_info(path);
                                     }
                                     PreviewPanelAction::AnalyzeDrive(letter) => {
                                         app.open_disk_analysis(letter);

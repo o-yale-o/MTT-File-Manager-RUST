@@ -795,7 +795,28 @@ impl ImageViewerApp {
         }
     }
 
-    fn process_deferred_panel_folder_size_revalidation(&mut self, now: Instant) -> bool {
+    pub(super) fn process_file_version_results(&mut self, ctx: &egui::Context) {
+        while let Ok((path, modified, size, rows)) = self.file_version_res_receiver.try_recv() {
+            self.file_version_loading.remove(&path);
+
+            // Store only when it still matches the current selection key;
+            // otherwise drop — selecting the file again re-requests fresh.
+            let is_current_selection = self
+                .selected_file
+                .as_ref()
+                .is_some_and(|file| {
+                    file.path == path
+                        && crate::app::file_version_info::file_version_status(file)
+                            == (modified, size)
+                });
+            if is_current_selection {
+                self.selected_file_version = Some((path, modified, size, rows));
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    pub(super) fn process_deferred_panel_folder_size_revalidation(&mut self, now: Instant) -> bool {
         if !self.show_preview_panel
             || self.navigation_state.is_computer_view
             || self.navigation_state.is_recycle_bin_view

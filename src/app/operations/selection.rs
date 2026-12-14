@@ -118,6 +118,11 @@ impl ImageViewerApp {
             self.selected_file_hash = None;
             self.file_hash_loading.remove(&path);
         }
+        // Drop the version-resource rows for this file too — next selection
+        // re-reads them fresh (key mismatch alone isn't enough if mtime/size
+        // were unchanged by the operation).
+        self.selected_file_version = None;
+        self.file_version_loading.remove(&path);
 
         if was_loading || was_pending_upload || had_pending_thumbnail || queued_removed > 0 {
             self.bump_thumbnail_request_epoch(&path);

@@ -84,6 +84,10 @@ pub(in crate::app) struct AppBootstrap {
         mpsc::Receiver<super::live_file_size::LiveFileSizeResponse>,
     pub(in crate::app) file_hash_req_tx: mpsc::Sender<super::file_hash::FileHashRequest>,
     pub(in crate::app) file_hash_res_rx: mpsc::Receiver<super::file_hash::FileHashResponse>,
+    pub(in crate::app) file_version_req_tx:
+        mpsc::Sender<super::file_version_info::FileVersionRequest>,
+    pub(in crate::app) file_version_res_rx:
+        mpsc::Receiver<super::file_version_info::FileVersionResponse>,
     pub(in crate::app) folder_preview_tx:
         crossbeam_channel::Sender<crate::workers::folder_preview_worker::FolderPreviewRequest>,
     pub(in crate::app) folder_preview_res_rx:
@@ -427,6 +431,8 @@ pub(in crate::app) fn bootstrap_app(ctx: &egui::Context) -> AppBootstrap {
     let (meta_req_tx, meta_res_rx) = spawn_metadata_worker(ctx);
     let (live_size_req_tx, live_size_res_rx) = spawn_live_file_size_worker(ctx);
     let (file_hash_req_tx, file_hash_res_rx) = spawn_file_hash_worker(ctx);
+    let (file_version_req_tx, file_version_res_rx) =
+        crate::app::init_workers::spawn_file_version_info_worker(ctx);
     // Folder preview is a degradable component: if the composer fails to decode
     // its embedded layers (or its thread panics), disable preview and fall back
     // to a valid placeholder folder icon instead of aborting startup.
@@ -551,6 +557,8 @@ pub(in crate::app) fn bootstrap_app(ctx: &egui::Context) -> AppBootstrap {
         live_size_req_tx,
         live_size_res_rx,
         file_hash_req_tx,
+        file_version_req_tx,
+        file_version_res_rx,
         file_hash_res_rx,
         folder_preview_tx,
         folder_preview_res_rx,

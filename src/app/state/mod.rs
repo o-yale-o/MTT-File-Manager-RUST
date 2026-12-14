@@ -422,6 +422,12 @@ pub struct ImageViewerApp {
     pub selected_file_hash: Option<SelectedFileHash>,
     pub last_file_hash_selection: Option<PathBuf>,
     pub file_hash_loading: FxHashSet<PathBuf>,
+    pub file_version_req_sender:
+        Sender<crate::app::file_version_info::FileVersionRequest>,
+    pub file_version_res_receiver:
+        Receiver<crate::app::file_version_info::FileVersionResponse>,
+    pub selected_file_version: Option<crate::app::file_version_info::SelectedFileVersion>,
+    pub file_version_loading: FxHashSet<PathBuf>,
     pub last_metadata_refresh: Instant,
     pub last_metadata_path: Option<PathBuf>,
     pub show_left_sidebar: bool,
@@ -600,6 +606,10 @@ pub struct ImageViewerApp {
     pub pending_open_with_invocation_id: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// True while the current menu owns worker-side COM contexts.
     pub context_menu_workers_active: bool,
+    /// Shell menu result that arrived after its popup was already shown. The
+    /// rows of a visible menu are final, so it only serves an "Extract All"
+    /// click that is still waiting for the Shell command ID.
+    pub context_menu_late_shell_result: Option<crate::app::operations::context_menu::LateShellMenuResult>,
 
     // SESSION ICON LOADER (avoids creating a new one each frame)
     pub item_icon_loader: IconLoader,

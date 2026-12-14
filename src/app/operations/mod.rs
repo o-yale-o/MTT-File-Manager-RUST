@@ -37,6 +37,7 @@ pub mod dual_panel_ops;
 pub(crate) mod exit_guard;
 pub mod external_open;
 pub mod file_hash;
+pub mod file_version_info;
 pub(crate) mod file_operation_policy;
 pub mod file_ops;
 pub mod folder_access;

@@ -187,6 +187,7 @@ impl ImageViewerApp {
             self.process_metadata_worker_results(ctx);
             self.process_live_file_size_worker_results(ctx);
             self.process_file_hash_worker_results(ctx);
+            self.process_file_version_results(ctx);
         }
         let t_meta = Instant::now();
         diagnostic_stage.lap("stream_folder_sizes");

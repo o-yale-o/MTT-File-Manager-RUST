@@ -24,6 +24,7 @@ pub mod explorer_preferences;
 pub mod favorites_state;
 pub mod file_hash;
 pub mod file_operation_state;
+pub mod file_version_info;
 pub(crate) mod folder_export_state;
 pub(crate) mod folder_size_notice;
 pub mod folder_size_state;

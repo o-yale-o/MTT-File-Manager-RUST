@@ -447,3 +447,43 @@ pub(in crate::app) fn spawn_file_hash_worker(
 
     (hash_req_tx, hash_res_rx)
 }
+
+/// Background worker for the preview panel's "详细信息" (version resource)
+/// rows: parses the PE version block off the UI thread, echoing the
+/// (path, mtime, size) key back so stale results are dropped.
+pub(in crate::app) fn spawn_file_version_info_worker(
+    ctx: &egui::Context,
+) -> (
+    mpsc::Sender<crate::app::file_version_info::FileVersionRequest>,
+    mpsc::Receiver<crate::app::file_version_info::FileVersionResponse>,
+) {
+    let (req_tx, req_rx) =
+        mpsc::channel::<crate::app::file_version_info::FileVersionRequest>();
+    let (res_tx, res_rx) =
+        mpsc::channel::<crate::app::file_version_info::FileVersionResponse>();
+    let ver_ctx = ctx.clone();
+
+    std::thread::spawn(move || {
+        crate::infrastructure::io_priority::set_thread_priority(
+            crate::infrastructure::io_priority::IOPriority::Background,
+        );
+
+        while let Ok((path, modified, size)) = req_rx.recv() {
+            let rows = match crate::infrastructure::windows::file_version::read_file_version_info(
+                &path,
+            ) {
+                Ok(rows) => rows,
+                Err(msg) => {
+                    log::debug!("[FileVersion] failed for {:?}: {}", path, msg);
+                    Vec::new()
+                }
+            };
+            if res_tx.send((path, modified, size, rows)).is_err() {
+                break;
+            }
+            ver_ctx.request_repaint();
+        }
+    });
+
+    (req_tx, res_rx)
+}

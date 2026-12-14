@@ -2,6 +2,7 @@ mod hash_row;
 mod header;
 mod media_rows;
 mod size_rows;
+mod version_rows;
 
 use crate::app::folder_size_state::FolderContentSummary;
 use crate::domain::file_entry::{FileEntry, is_path_inside_archive};
@@ -108,6 +109,11 @@ pub fn render_file_info_table(
     file_hash_status: Option<Result<String, String>>,
     is_file_hash_loading: bool,
     computer_storage: Option<(u64, u64)>,
+    // True when the main visual is the no-preview fallback (plain icon) —
+    // the "详细信息" version rows are only added in that case.
+    show_version_details: bool,
+    file_version_rows: Option<&[(String, String)]>,
+    is_file_version_loading: bool,
 ) -> Option<PreviewPanelAction> {
     let mut action = None;
 
@@ -205,7 +211,19 @@ pub fn render_file_info_table(
                 super::drive_details::render_drive_details(ui, file, &add_detail);
             }
 
-            // 6. File hash (SHA-256, on-demand).
+            // 6. Version-resource details ("详细信息", non-previewable files).
+            if show_version_details
+                && let Some(a) = version_rows::render_version_rows(
+                    ui,
+                    file,
+                    file_version_rows,
+                    is_file_version_loading,
+                )
+            {
+                action = Some(a);
+            }
+
+            // 7. File hash (SHA-256, on-demand).
             if let Some(a) =
                 hash_row::render_hash_row(ui, file, file_hash_status, is_file_hash_loading)
             {

@@ -148,6 +148,8 @@ impl ImageViewerApp {
             live_size_res_rx,
             file_hash_req_tx,
             file_hash_res_rx,
+            file_version_req_tx,
+            file_version_res_rx,
             folder_preview_tx,
             folder_preview_res_rx,
             folder_preview_trace,
@@ -700,6 +702,7 @@ impl ImageViewerApp {
             open_with_loading: false,
             pending_open_with_invocation_id,
             context_menu_workers_active: false,
+            context_menu_late_shell_result: None,
 
             // SESSION ICON LOADER
             item_icon_loader: {
@@ -810,6 +813,10 @@ impl ImageViewerApp {
             selected_file_hash: None,
             last_file_hash_selection: None,
             file_hash_loading: FxHashSet::default(),
+            file_version_req_sender: file_version_req_tx,
+            file_version_res_receiver: file_version_res_rx,
+            selected_file_version: None,
+            file_version_loading: FxHashSet::default(),
             last_metadata_refresh: Instant::now(),
             last_metadata_path: None,
 
