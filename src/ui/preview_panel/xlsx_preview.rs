@@ -193,7 +193,9 @@ pub fn is_xlsx_previewable(ext: &str) -> bool {
 
 pub fn render_xlsx_preview(ui: &mut egui::Ui, ctx: &egui::Context, path: &Path) {
 
-    let id = egui::Id::new("xlsx_preview_cache").with(path.as_os_str());
+    // Cache id includes (mtime, size): same-named files overwritten in place
+    // must re-load (see file_stamp.rs).
+    let id = super::file_stamp::stamped_id("xlsx_preview_cache", path);
     let mut state: XlsxPanelState = ctx.data_mut(|d| d.get_temp(id).unwrap_or_default());
     if state.zoom < 0.25 {
         // Fresh state: start from the persisted zoom preference.

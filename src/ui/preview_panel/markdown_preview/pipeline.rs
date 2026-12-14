@@ -186,7 +186,7 @@ pub(crate) fn render_markdown(
     dark_mode: bool,
     avail_width: f32,
 ) -> Arc<Mutex<CommonMarkCache>> {
-    let id = egui::Id::new("md_preview_cache").with(path.as_os_str());
+    let id = super::super::file_stamp::stamped_id("md_preview_cache", path);
     let cache: Arc<Mutex<CommonMarkCache>> = ui
         .ctx()
         .data_mut(|d| d.get_temp::<Arc<Mutex<CommonMarkCache>>>(id))

@@ -17,22 +17,30 @@ use super::pager::{render_page_image, render_pager_bar, PagerClick};
 use crate::docx_viewer::{DocxPagePixels, DocxRenderer};
 
 /// Process-wide cache of the most recently opened renderer (single slot).
-static DOCX_RENDERER: Mutex<Option<(PathBuf, Arc<Mutex<DocxRenderer>>)>> =
+/// The entry also carries the file's (mtime ns, size) stamp: a same-named
+/// file overwritten in place must reopen, not reuse the stale document
+/// model (see file_stamp.rs).
+static DOCX_RENDERER: Mutex<Option<(PathBuf, (u64, u64), Arc<Mutex<DocxRenderer>>)>> =
     Mutex::new(None);
 
 /// Returns a shared renderer for `path`, (re)opening when the slot holds a
-/// different document. The returned guard serializes page renders.
+/// different document OR a stale copy of the same-named file. The returned
+/// guard serializes page renders.
 fn shared_renderer(path: &Path) -> Result<Arc<Mutex<DocxRenderer>>, String> {
     let mut slot = DOCX_RENDERER.lock().unwrap();
-    if let Some((cached_path, renderer)) = slot.as_ref() {
-        if cached_path == path {
+    let stamp = super::file_stamp::file_stamp(path);
+    if let Some((cached_path, cached_stamp, renderer)) = slot.as_ref() {
+        if cached_path == path && Some(*cached_stamp) == stamp {
             return Ok(Arc::clone(renderer));
         }
     }
     let renderer = Arc::new(Mutex::new(
         DocxRenderer::open(path).map_err(|e| format!("open failed: {e}"))?,
     ));
-    *slot = Some((path.to_path_buf(), Arc::clone(&renderer)));
+    // `stamp` is Some here (open succeeded ⇒ the file is stat'able); fall
+    // back to the zero stamp so the slot stays usable for stat-less cases.
+    let stored = stamp.unwrap_or((0, 0));
+    *slot = Some((path.to_path_buf(), stored, Arc::clone(&renderer)));
     Ok(renderer)
 }
 
@@ -88,7 +96,9 @@ pub fn is_docx_previewable(ext: &str) -> bool {
 }
 
 pub fn render_docx_preview(ui: &mut egui::Ui, ctx: &egui::Context, path: &Path) {
-    let id = egui::Id::new("docx_preview_cache").with(path.as_os_str());
+    // Cache id includes (mtime, size): same-named files overwritten in place
+    // must re-render (see file_stamp.rs).
+    let id = super::file_stamp::stamped_id("docx_preview_cache", path);
     let mut state: DocxPanelState = ctx.data_mut(|d| d.get_temp(id).unwrap_or_default());
 
     // Capture the fetch start time before poll clears it on completion.

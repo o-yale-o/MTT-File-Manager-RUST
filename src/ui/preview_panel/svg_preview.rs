@@ -71,7 +71,10 @@ fn rasterize(path: &StdPath) -> Result<Arc<egui::ColorImage>, String> {
 }
 
 pub fn render_svg_preview(ui: &mut egui::Ui, ctx: &egui::Context, path: &StdPath) {
-    let id = egui::Id::new("svg_preview_cache").with(path.as_os_str());
+    // Cache id includes (mtime, size): a same-named file overwritten in place
+    // (排料引擎诊断图 per-run regeneration) must re-render, not show the
+    // stale bitmap (see file_stamp.rs).
+    let id = super::file_stamp::stamped_id("svg_preview_cache", path);
     let mut state: SvgPanelState = ctx.data_mut(|d| d.get_temp(id).unwrap_or_default());
 
     // Harvest finished renders.

@@ -84,7 +84,7 @@ fn cached_expanded_with_lines(
     path: &StdPath,
     text: &str,
 ) -> (Arc<String>, Arc<VirtualLines>) {
-    let id = egui::Id::new("text_preview_expanded_lines").with(path.as_os_str());
+    let id = super::super::file_stamp::stamped_id("text_preview_expanded_lines", path);
     ctx.data_mut(|d| {
         if let Some(hit) = d.get_temp::<Arc<(Arc<String>, Arc<VirtualLines>)>>(id) {
             return (hit.0.clone(), hit.1.clone());
@@ -109,7 +109,7 @@ struct PreviewFolds {
 }
 
 fn fold_state_id(path: &StdPath) -> egui::Id {
-    egui::Id::new("text_preview_folds").with(path.as_os_str())
+    super::super::file_stamp::stamped_id("text_preview_folds", path)
 }
 
 /// Load (or lazily detect) the fold state of `text`. Folding only engages

@@ -55,8 +55,9 @@ pub(crate) fn highlighted_jobs(
 ) -> Option<Arc<Vec<Arc<egui::Galley>>>> {
     // Dotfile-aware extension (mod.rs): `.gitignore` → "gitignore", etc.
     let ext = super::super::preview_ext(path);
-    let id = egui::Id::new("text_highlight_cache")
-        .with(path.as_os_str())
+    // Stamp in the id: a same-named overwritten file restarts highlighting
+    // from scratch instead of appending stale galleys (see file_stamp.rs).
+    let id = super::super::file_stamp::stamped_id("text_highlight_cache", path)
         .with(ext.as_str())
         .with(dark_mode);
 

@@ -17,9 +17,11 @@ pub(crate) struct SharedText {
     pub error: Option<String>,
 }
 
-/// Load (with per-path cache) the displayable text of `path`.
+/// Load (with per-path cache) the displayable text of `path`. The cache id
+/// includes the file's (mtime, size) stamp: a same-named file overwritten in
+/// place must reload, not serve the stale text (see file_stamp.rs).
 pub(crate) fn cached_text(ctx: &egui::Context, path: &StdPath) -> SharedText {
-    let id = egui::Id::new("text_preview_cache").with(path.as_os_str());
+    let id = super::super::file_stamp::stamped_id("text_preview_cache", path);
     ctx.data_mut(|d| {
         if let Some(hit) = d.get_temp::<Arc<CachedText>>(id) {
             return SharedText {

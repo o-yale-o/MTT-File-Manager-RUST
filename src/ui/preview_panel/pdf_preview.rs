@@ -48,7 +48,9 @@ impl PdfPanelState {
 }
 
 pub fn render_pdf_preview(ui: &mut egui::Ui, ctx: &egui::Context, path: &StdPath) {
-    let id = egui::Id::new("pdf_preview_cache").with(path.as_os_str());
+    // Cache id includes (mtime, size): same-named files overwritten in place
+    // must re-render (see file_stamp.rs).
+    let id = super::file_stamp::stamped_id("pdf_preview_cache", path);
     let mut state: PdfPanelState = ctx.data_mut(|d| d.get_temp(id).unwrap_or_default());
 
     // Harvest finished render jobs.

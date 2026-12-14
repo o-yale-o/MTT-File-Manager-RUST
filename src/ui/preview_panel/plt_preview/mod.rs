@@ -99,7 +99,9 @@ pub(crate) fn render_plt_preview(
     ctx: &egui::Context,
     path: &Path,
 ) -> PltOutcome {
-    let id = egui::Id::new("plt_preview_cache").with(path.as_os_str());
+    // Cache id includes (mtime, size): same-named files overwritten in place
+    // must re-render (see file_stamp.rs).
+    let id = super::file_stamp::stamped_id("plt_preview_cache", path);
     let mut state: PltPanelState = ctx.data_mut(|d| d.get_temp(id).unwrap_or_default());
 
     // Harvest finished renders (non-blocking).

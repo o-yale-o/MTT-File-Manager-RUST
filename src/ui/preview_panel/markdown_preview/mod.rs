@@ -39,7 +39,9 @@ pub fn render_markdown_preview(ui: &mut egui::Ui, path: &StdPath) {
     // `#fragment` or query string would show as a broken-image warning.
     super::remote_svg_loader::PreviewImageLoader::install(ui.ctx());
 
-    let id = egui::Id::new("md_preview_cache").with(path.as_os_str());
+    // Stamp in the id: a same-named overwritten file starts a fresh render
+    // cache instead of reusing stale layout state (see file_stamp.rs).
+    let id = super::file_stamp::stamped_id("md_preview_cache", path);
     ui.ctx().data_mut(|d| d.insert_temp(id, cache));
 }
 
@@ -89,8 +91,10 @@ mod smoke_tests {
         }
         // The context must still be alive and queryable after 3 frames: the
         // render cache must have been stored for this path (baseline order:
-        // stored AFTER the loader install).
-        let cache_id = egui::Id::new("md_preview_cache").with(path.as_os_str());
+        // stored AFTER the loader install). The cache id is STAMPED
+        // ((path, mtime, size) — see file_stamp.rs), matching what the
+        // pipeline actually persists.
+        let cache_id = super::super::file_stamp::stamped_id("md_preview_cache", &path);
         type MdCache = std::sync::Arc<std::sync::Mutex<egui_commonmark::CommonMarkCache>>;
         let cached = ctx.data(|d| d.get_temp::<MdCache>(cache_id));
         assert!(cached.is_some(), "render cache was not persisted after 3 frames");
