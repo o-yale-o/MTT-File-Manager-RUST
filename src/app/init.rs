@@ -939,6 +939,7 @@ impl ImageViewerApp {
             pinned_folders,
 
             folder_groups,
+            favorites_group_sync_path: None,
 
             tag_definitions,
             sorted_tag_ids,

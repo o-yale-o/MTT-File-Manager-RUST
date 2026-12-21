@@ -34,6 +34,9 @@ pub(super) fn render(app: &mut ImageViewerApp, root_ui: &mut egui::Ui) -> Option
         .resizable(false)
         .frame(egui::Frame::NONE.fill(content_bg))
         .show(root_ui, |ui| {
+            // Keep the Quick Access group expansion synced with the active
+            // tab's folder (auto-expand its groups on tab/path change).
+            app.sync_folder_group_selection();
             // Register before rows so item context menus retain priority.
             let background = ui.interact(
                 ui.max_rect(),

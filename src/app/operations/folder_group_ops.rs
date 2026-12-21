@@ -7,10 +7,36 @@ use crate::app::favorites_state::{
 use crate::app::state::sidebar_tree_state::reveal::same_path;
 use crate::app::ImageViewerApp;
 use eframe::egui;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 impl ImageViewerApp {
+    /// Syncs the Quick Access group panel with the active tab's folder:
+    /// groups that contain the tab's current path auto-expand (in memory
+    /// only — the persisted `expanded` preference is untouched), and the
+    /// panel highlights every matching member row. One tab path can belong
+    /// to several groups; all of them expand/highlight.
+    ///
+    /// Cheap enough to call every sidebar frame: the compare short-circuits
+    /// unless the active path changed since the last sync.
+    pub(crate) fn sync_folder_group_selection(&mut self) {
+        let active_path = self.navigation_state.current_path.clone();
+        if self
+            .favorites_group_sync_path
+            .as_deref()
+            .is_some_and(|synced| same_path(synced, Path::new(&active_path)))
+        {
+            return;
+        }
+        self.favorites_group_sync_path = Some(PathBuf::from(&active_path));
+
+        for group in &mut self.folder_groups {
+            if !group.expanded && group.contains_path(&active_path) {
+                group.expanded = true;
+            }
+        }
+    }
+
     /// Paths of the workspace tabs in tab order; the active tab contributes
     /// its live navigation path, which may differ from the stored tab path.
     pub(crate) fn workspace_tab_paths(&self) -> Vec<String> {

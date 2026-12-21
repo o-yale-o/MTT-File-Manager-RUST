@@ -96,6 +96,9 @@ pub(super) fn render(
         .unwrap_or_default();
     // Drag-reorder in progress (spans frames), snapshot before the UI closure.
     let drag = app.favorites_drag.clone();
+    // The active tab's folder: every group member row with this path is
+    // highlighted (one path can live in several groups → all highlight).
+    let active_path = app.navigation_state.current_path.clone();
     let mut drop_action: Option<ListAction> = None;
     // The hovered target group already contains the dragged folder: the line
     // turns red with a × and releasing does nothing.
@@ -127,6 +130,7 @@ pub(super) fn render(
                 0,
                 false,
                 true,
+                false,
                 false,
             );
             if clicked_arrow(ui, &root, 0.0) {
@@ -187,6 +191,7 @@ pub(super) fn render(
                             false,
                             true,
                             true,
+                            false,
                         );
                         // Drag-reorder: grab on drag start, show the insertion
                         // line while hovering other rows, drop on release.
@@ -356,6 +361,8 @@ pub(super) fn render(
                                 continue;
                             }
                             let label = item.label(names_only);
+                            let is_active_folder =
+                                item.path.eq_ignore_ascii_case(&active_path);
                             let (item_row, remove) = row(
                                 ui,
                                 egui::Id::new((
@@ -370,6 +377,9 @@ pub(super) fn render(
                                 true,
                                 false,
                                 true,
+                                // Synced selection: the active tab's folder
+                                // keeps its member row(s) tinted.
+                                is_active_folder,
                             );
                             // Same drag-reorder protocol as group rows, but
                             // scoped to rows of the dragged item's own group.
@@ -525,6 +535,7 @@ pub(super) fn render(
                 false,
                 true,
                 false,
+                false,
             );
             if clicked_arrow(ui, &recent_row, 0.0) {
                 action = Some(ListAction::ToggleRecent);
@@ -555,6 +566,7 @@ pub(super) fn render(
                         true,
                         false,
                         true,
+                        false,
                     );
                     // 最近访问 rows can be dragged into a 快速打开 group.
                     if drag.is_some() && ui.rect_contains_pointer(recent_item.rect) {
@@ -898,13 +910,21 @@ fn row(
     removable: bool,
     folder_icon: bool,
     draggable: bool,
+    highlight: bool,
 ) -> (egui::Response, Option<egui::Response>) {
     let font = egui::FontId::proportional(12.5);
     let weak = ui.visuals().weak_text_color();
+    // Selected rows read the selection text color so the label stays
+    // legible on the selection fill (dark theme selections are light).
+    let label_color = if highlight {
+        crate::ui::theme::selection_text_color(ui.ctx())
+    } else {
+        ui.visuals().text_color()
+    };
     // Lay the full label out once: the row width AND the painted text use it.
-    let label_galley =
-        ui.painter()
-            .layout_no_wrap(label.to_owned(), font.clone(), ui.visuals().text_color());
+    let label_galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), label_color);
     let count_galley = (count > 0).then(|| {
         ui.painter()
             .layout_no_wrap(count.to_string(), egui::FontId::proportional(10.5), weak)
@@ -943,6 +963,11 @@ fn row(
                 4.0,
                 crate::ui::theme::selection_hover_color(ui.ctx()),
             );
+        } else if highlight {
+            // Synced selection fill: painted BEFORE the label so the text
+            // (selection text color) stays fully legible.
+            ui.painter()
+                .rect_filled(rect, 4.0, crate::ui::theme::selection_color(ui.ctx()));
         }
         // The visible viewport's right edge, in content coordinates: it moves
         // with horizontal scrolling, which is exactly what keeps the pinned
@@ -990,7 +1015,7 @@ fn row(
         let max_text_width = (pin_right - 2.0 - count_space - close_space - cursor_x).max(0.0);
         let shown_galley = if label_galley.size().x > max_text_width {
             let mut job = egui::text::LayoutJob::default();
-            job.append(label, 0.0, egui::TextFormat::simple(font, ui.visuals().text_color()));
+            job.append(label, 0.0, egui::TextFormat::simple(font, label_color));
             job.wrap = egui::text::TextWrapping::truncate_at_width(max_text_width);
             ui.painter().layout_job(job)
         } else {
@@ -1183,6 +1208,7 @@ mod row_width_tests {
                         0.0,
                         None,
                         0,
+                        false,
                         false,
                         false,
                         false,

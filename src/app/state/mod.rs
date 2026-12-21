@@ -845,6 +845,10 @@ pub struct ImageViewerApp {
 
     // Saved tab groups shown under Quick Access ("open all" restores the tabs)
     pub folder_groups: Vec<crate::domain::folder_group::FolderGroup>,
+    /// Last active-tab path the Quick Access groups were synced against;
+    /// `None` until the first sidebar frame. In-memory only (expansion is
+    /// not persisted to the DB, so a user's saved collapsed state survives).
+    pub favorites_group_sync_path: Option<std::path::PathBuf>,
     /// Whether the 【列表】 page's 收藏 root is expanded.
     pub favorite_root_expanded: bool,
     /// Show only folder names instead of full paths in 收藏.
