@@ -144,7 +144,6 @@ fn filetime_to_local_system_time(file_time: &FILETIME) -> Option<SYSTEMTIME> {
 
 fn format_date_utc(timestamp: u64, date_format: DateFormat, with_seconds: bool) -> String {
     const SECONDS_IN_DAY: u64 = 86_400;
-    let days_since_epoch = (timestamp / SECONDS_IN_DAY) as i64;
     let seconds_of_day = timestamp % SECONDS_IN_DAY;
 
     let hour = (seconds_of_day / 3600) % 24;

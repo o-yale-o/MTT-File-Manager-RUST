@@ -211,7 +211,7 @@ fn known_creation_dates_are_available_on_first_frame_without_worker_requests() {
             fixture
                 .state
                 .value(&egui::Context::default(), &item, 1, created),
-            crate::infrastructure::windows::format_date(item.created.unwrap())
+            crate::infrastructure::windows::format_date_with_seconds(item.created.unwrap())
         );
         assert!(fixture.requests.is_empty());
         assert!(fixture.state.pending.is_empty());
