@@ -179,12 +179,17 @@ pub struct PdfPreviewPage {
 
 /// Render one page of `path` fit to `target_width` pixels.
 ///
-/// Runs on a background thread (called via channel from the preview panel);
-/// opens and closes the document per call — acceptable for preview usage.
+/// `max_texture_side` guards the GPU upload: portrait pages are TALLER than
+/// wide, so a width that fits the adapter limit can still push the pixel
+/// HEIGHT past it — both sides are scaled down to stay within 90% of the
+/// limit (MadEdit parity). Runs on a background thread (called via channel
+/// from the preview panel); opens and closes the document per call —
+/// acceptable for preview usage.
 pub fn render_preview_page(
     path: &std::path::Path,
     page_index: usize,
     target_width: u32,
+    max_texture_side: u32,
 ) -> Result<PdfPreviewPage, String> {
     let pdfium = pdfium()?;
     let document = pdfium
@@ -197,11 +202,6 @@ pub fn render_preview_page(
     }
     let page_index = page_index.min(page_count - 1);
 
-    let page = document
-        .pages()
-        .get(page_index as pdfium_render::prelude::PdfPageIndex)
-        .map_err(|e| e.to_string())?;
-
     // Fit-to-width: derive pixel height from the page's point aspect ratio.
     let (w_pts, h_pts) = {
         let rect = document
@@ -210,9 +210,38 @@ pub fn render_preview_page(
             .map_err(|e| e.to_string())?;
         (rect.width().value.max(1.0), rect.height().value.max(1.0))
     };
-    let width_px = target_width.max(64);
-    let height_px = ((h_pts / w_pts) * width_px as f32).round().max(64.0) as u32;
+    let limit = (max_texture_side.max(1) as f32 * 0.9).max(64.0);
+    let width_px = (target_width.max(64) as f32).min(limit) as u32;
+    let mut height_px = ((h_pts / w_pts) * width_px as f32).round().max(64.0);
+    // Portrait pages: cap the height too, shrinking the width to match so
+    // the texture never exceeds the adapter limit on either side.
+    if height_px > limit {
+        let shrink = limit / height_px;
+        height_px = limit;
+        let clamped_width = ((width_px as f32 * shrink).round().max(64.0)) as u32;
+        return render_at(document, page_index, clamped_width, height_px as u32);
+    }
+    let height_px = height_px as u32;
+    render_at(document, page_index, width_px, height_px)
+}
 
+/// Shared tail of `render_preview_page`: rasterize at explicit pixel size
+/// and collect the result (also used by the height-clamped portrait path).
+fn render_at(
+    document: pdfium_render::prelude::PdfDocument,
+    page_index: usize,
+    width_px: u32,
+    height_px: u32,
+) -> Result<PdfPreviewPage, String> {
+    let page_count = usize::from(document.pages().len());
+    if page_count == 0 {
+        return Err("PDF has no pages".into());
+    }
+    let page_index = page_index.min(page_count - 1);
+    let page = document
+        .pages()
+        .get(page_index as pdfium_render::prelude::PdfPageIndex)
+        .map_err(|e| e.to_string())?;
     let bitmap = page
         .render(
             width_px as pdfium_render::prelude::Pixels,

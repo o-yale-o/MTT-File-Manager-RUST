@@ -24,7 +24,7 @@ fn read_frame(
             ..Default::default()
         },
         |ui| {
-            result = Some(read_view_mode_input(shortcuts, ui.ctx(), mode));
+            result = Some(read_view_mode_input(shortcuts, ui.ctx(), mode, false));
         },
     );
     result.unwrap()

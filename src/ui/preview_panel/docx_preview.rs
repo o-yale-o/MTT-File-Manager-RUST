@@ -152,6 +152,7 @@ pub fn render_docx_preview(ui: &mut egui::Ui, ctx: &egui::Context, path: &Path) 
         state.page_count,
         state.job.is_busy(),
         &rust_i18n::t!("preview.docx_open_viewer"),
+        None,
     ) {
         Some(PagerClick::Prev) => {
             state.page = state.page.saturating_sub(1);
@@ -164,6 +165,8 @@ pub fn render_docx_preview(ui: &mut egui::Ui, ctx: &egui::Context, path: &Path) 
         Some(PagerClick::OpenViewer) => {
             crate::docx_viewer::open_docx_viewer(path.to_path_buf());
         }
+        // DOCX has no zoom controls (None passed) — zoom clicks unreachable.
+        Some(_) => {}
         None => {}
     }
 

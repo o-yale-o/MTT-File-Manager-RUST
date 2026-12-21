@@ -31,6 +31,14 @@ fn wheel_amount(unit: egui::MouseWheelUnit, y: f32) -> f32 {
     }
 }
 
+/// Temp-memory flag set by the PDF preview while the pointer rests on its
+/// page body: Ctrl+wheel there means zoom, not view-mode cycling. The flag is
+/// taken (and cleared) here every frame BEFORE the panels re-register it, so
+/// it can only be one frame stale — imperceptible for a wheel gesture.
+fn pdf_wheel_capture_id() -> egui::Id {
+    egui::Id::new("pdf_preview_wheel_capture")
+}
+
 pub(super) fn handle_view_mode_input(app: &mut ImageViewerApp, ctx: &egui::Context) -> bool {
     if app.context_menu.is_open
         || app.folder_export.is_some()
@@ -44,7 +52,14 @@ pub(super) fn handle_view_mode_input(app: &mut ImageViewerApp, ctx: &egui::Conte
         });
         return false;
     }
-    let input = read_view_mode_input(&app.shortcuts, ctx, app.view_mode);
+    // Take-and-clear: the PDF preview re-registers the flag later this frame
+    // if the pointer is still over its body.
+    let pdf_wheel_capture = ctx.data_mut(|data| {
+        let flag = data.get_temp::<bool>(pdf_wheel_capture_id()).unwrap_or(false);
+        data.remove_temp::<bool>(pdf_wheel_capture_id());
+        flag
+    });
+    let input = read_view_mode_input(&app.shortcuts, ctx, app.view_mode, pdf_wheel_capture);
     if input.thumbnail_delta != 0.0 {
         app.thumbnail_size = (app.thumbnail_size + input.thumbnail_delta)
             .clamp(crate::ui::theme::THUMBNAIL_MIN, 256.0);
@@ -64,6 +79,7 @@ fn read_view_mode_input(
     shortcuts: &ShortcutBindings,
     ctx: &egui::Context,
     view_mode: ViewMode,
+    pdf_wheel_capture: bool,
 ) -> ViewModeInput {
     let next = shortcuts.get(ShortcutAction::NextViewMode);
     let previous = shortcuts.get(ShortcutAction::PreviousViewMode);
@@ -101,6 +117,13 @@ fn read_view_mode_input(
                 delta.y > 0.0,
             );
             let amount = wheel_amount(*unit, delta.y);
+            // The PDF preview owns Ctrl+wheel while the pointer rests on its
+            // page body (zoom): leave the event alone so the zoom gesture and
+            // egui's own handling see it; no view-mode cycling.
+            if pdf_wheel_capture {
+                accumulator.binding = None;
+                return true;
+            }
             if binding == next || binding == previous {
                 consumed_wheel = true;
                 activity = true;
