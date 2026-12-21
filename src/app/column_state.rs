@@ -184,7 +184,7 @@ impl ColumnState {
     ) -> String {
         if property == column_properties::DATE_CREATED {
             if let Some(created) = item.created.filter(|&created| created > 0) {
-                return crate::infrastructure::windows::format_date(created);
+                return crate::infrastructure::windows::format_date_with_seconds(created);
             }
         }
         let key = ValueKey::new(item, generation, property);
@@ -275,7 +275,7 @@ impl ColumnState {
     ) -> Option<String> {
         if property == column_properties::DATE_CREATED {
             if let Some(created) = item.created.filter(|&created| created > 0) {
-                return Some(crate::infrastructure::windows::format_date(created));
+                return Some(crate::infrastructure::windows::format_date_with_seconds(created));
             }
         }
         self.values

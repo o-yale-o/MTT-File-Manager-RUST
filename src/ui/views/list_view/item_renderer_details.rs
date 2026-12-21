@@ -7,7 +7,7 @@ use super::helpers::get_file_type_string;
 use super::ListViewContext;
 use super::ListViewOperations;
 use crate::domain::file_entry::FileEntry;
-use crate::infrastructure::windows::{format_date, format_size};
+use crate::infrastructure::windows::{format_size};
 
 #[derive(Clone, Copy)]
 struct TooltipLiveFileStat {

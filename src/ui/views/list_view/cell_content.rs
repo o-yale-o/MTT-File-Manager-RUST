@@ -2,7 +2,7 @@
 use super::{truncate_text_for_column, ColumnWidths, ListViewContext};
 use crate::domain::file_entry::FileEntry;
 use crate::domain::list_columns::ColumnId;
-use crate::infrastructure::windows::{format_date, format_size};
+use crate::infrastructure::windows::{format_size};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Ui};
 
 /// The same cache-only size is used by painting and automatic-width invalidation.
@@ -40,14 +40,14 @@ pub(super) fn text(
         ColumnId::Type => super::helpers::get_file_type_string(item),
         ColumnId::Date if ctx.is_recycle_bin_view => {
             if item.modified > 0 {
-                format_date(item.modified)
+                crate::infrastructure::windows::format_date_with_seconds(item.modified)
             } else {
                 item.deletion_date()
                     .map(crate::infrastructure::windows::format_metadata_date)
                     .unwrap_or_default()
             }
         }
-        ColumnId::Date => format_date(item.modified),
+        ColumnId::Date => crate::infrastructure::windows::format_date_with_seconds(item.modified),
         ColumnId::TotalSpace => item
             .drive_info
             .as_ref()

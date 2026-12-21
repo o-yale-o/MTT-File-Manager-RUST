@@ -77,7 +77,7 @@ pub(super) fn render_size_rows(
         file.is_dir && !file.is_archive() && !is_virtual_archive_folder;
     let (date_label, date_value) = if is_recycle_item {
         let value = if file.modified > 0 {
-            crate::infrastructure::windows::format_date(file.modified)
+            crate::infrastructure::windows::format_date_with_seconds(file.modified)
         } else {
             file.deletion_date()
                 .map(crate::infrastructure::windows::format_metadata_date)
@@ -87,7 +87,7 @@ pub(super) fn render_size_rows(
     } else {
         (
             t!("file_info.date_modified").to_string(),
-            crate::infrastructure::windows::format_date(file.modified),
+            crate::infrastructure::windows::format_date_with_seconds(file.modified),
         )
     };
     detail_row(ui, &date_label, |ui| {
@@ -98,7 +98,10 @@ pub(super) fn render_size_rows(
         if let Some(created) = file.created {
             detail_row(ui, t!("file_info.date_created").as_ref(), |ui| {
                 ui.add(
-                    egui::Label::new(crate::infrastructure::windows::format_date(created)).wrap(),
+                    egui::Label::new(
+                        crate::infrastructure::windows::format_date_with_seconds(created),
+                    )
+                    .wrap(),
                 );
             });
         }
