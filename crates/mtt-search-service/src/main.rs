@@ -26,6 +26,36 @@ mod volume_lifecycle;
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+/// Unix-milliseconds timestamp of the last IPC client request. The volume
+/// indexers read this to duty-cycle their budgeted maintenance work: with no
+/// client connected there is nothing to pre-warm for, so maintenance slows
+/// down instead of chasing background file churn on a full core.
+pub(crate) static LAST_CLIENT_ACTIVITY_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn note_client_activity() {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    LAST_CLIENT_ACTIVITY_MS.store(now_ms, Ordering::Release);
+}
+
+/// How long after the last client request the indexers keep running their
+/// budgeted maintenance work every cycle.
+pub(crate) const CLIENT_ACTIVE_WINDOW: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Whether maintenance should run at full cadence (a client was seen recently).
+pub(crate) fn client_recently_active() -> bool {
+    let last = LAST_CLIENT_ACTIVITY_MS.load(Ordering::Acquire);
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    now_ms.saturating_sub(last)
+        < CLIENT_ACTIVE_WINDOW.as_millis() as u64
+}
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;

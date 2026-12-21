@@ -456,7 +456,10 @@ pub fn parse_usn_records(
                     });
                     // `move_record` assumes one name; renaming one of several
                     // hardlink names must be confirmed from the MFT.
-                    if !is_dir && index.hardlink_parents.contains_key(&frn) {
+                    if !is_dir
+                        && index.hardlink_parents.contains_key(&frn)
+                        && index.mft_read_allowed(frn)
+                    {
                         index.pending_link_refresh.insert(frn);
                     }
                     if !index.move_record(frn, &name, parent_frn, is_dir, is_reparse) {
@@ -495,7 +498,10 @@ pub fn parse_usn_records(
                     // A different parent outside a rename is either a new or a
                     // removed hardlink name; `insert_record` assumes "new", so
                     // the real set is confirmed from the MFT afterwards.
-                    if !is_dir && (parent_changed || reason & USN_REASON_HARD_LINK_CHANGE != 0) {
+                    if !is_dir
+                        && (parent_changed || reason & USN_REASON_HARD_LINK_CHANGE != 0)
+                        && index.mft_read_allowed(frn)
+                    {
                         index.pending_link_refresh.insert(frn);
                     }
                     if !index.insert_record(frn, &name, parent_frn, is_dir, is_reparse) {
@@ -514,6 +520,7 @@ pub fn parse_usn_records(
                 if reason & USN_REASON_FILE_DELETE == 0
                     && !is_dir
                     && reason & (USN_REASON_SIZE_CHANGED | USN_REASON_FILE_CREATE) != 0
+                    && index.mft_read_allowed(frn)
                 {
                     index.pending_size_refresh.insert(frn);
                 }
@@ -522,8 +529,14 @@ pub fn parse_usn_records(
                     && reason & (USN_REASON_SECURITY_CHANGE | USN_REASON_FILE_CREATE) != 0
                 {
                     // A new directory, or a reused FRN, has an unknown id.
+                    // The id invalidation and ACL epoch bump run UNCONDITIONALLY
+                    // (access scopes must notice the change); only the precise
+                    // MFT re-read is gated by the re-read cooldown — while the
+                    // directory cools down its cached id stays in place.
                     index.dir_security_ids.remove(&frn);
-                    index.pending_security_ids.insert(frn);
+                    if index.mft_read_allowed(frn) {
+                        index.pending_security_ids.insert(frn);
+                    }
                     if reason & USN_REASON_SECURITY_CHANGE != 0 {
                         index.acl_epoch = crate::file_index::next_acl_epoch();
                     }

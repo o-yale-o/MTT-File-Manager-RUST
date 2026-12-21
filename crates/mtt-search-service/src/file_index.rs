@@ -36,13 +36,13 @@ impl FileMetrics {
 /// Compact file record stored in the in-memory index.
 ///
 /// Layout: exactly 32 bytes.
-///   parent_ref  : u64  — 8 bytes (offset 0)
-///   size        : u64  — 8 bytes (offset 8)  — logical size of the unnamed data stream
-///   allocated   : u64  — 8 bytes (offset 16) — physical allocation of all data streams
-///   name_offset : u32  — 4 bytes (offset 24) — byte offset into NameArena
-///   name_len    : u16  — 2 bytes (offset 28) — UTF-8 byte count
-///   is_dir      : bool — 1 byte  (offset 30)
-///   _pad        : u8   — 1 byte  (offset 31)
+///   parent_ref  : u64  鈥?8 bytes (offset 0)
+///   size        : u64  鈥?8 bytes (offset 8)  鈥?logical size of the unnamed data stream
+///   allocated   : u64  鈥?8 bytes (offset 16) 鈥?physical allocation of all data streams
+///   name_offset : u32  鈥?4 bytes (offset 24) 鈥?byte offset into NameArena
+///   name_len    : u16  鈥?2 bytes (offset 28) 鈥?UTF-8 byte count
+///   is_dir      : bool 鈥?1 byte  (offset 30)
+///   _pad        : u8   鈥?1 byte  (offset 31)
 ///
 /// Fields are inlined rather than wrapped in NameRef to avoid internal
 /// struct padding that would inflate the record further.
@@ -169,7 +169,17 @@ pub struct VolumeIndex {
     pub hardlink_data_complete: bool,
     /// Whether reparse-point data was captured and loaded completely.
     pub reparse_data_complete: bool,
+    /// FRN -> monotonic instant of the last precise MFT read (security id /
+    /// hardlink name / size metrics). Feeds the re-read cooldown that keeps a
+    /// continuously rewritten file (live logs, databases, telemetry) from
+    /// being re-read on EVERY USN record 鈥?a churn feed would otherwise keep
+    /// the volume indexer's budgeted maintenance cycles pegging one core.
+    pub mft_read_at: HashMap<u64, std::time::Instant>,
 }
+
+/// A FRN whose MFT record was read within this window is not re-queued for
+/// another precise read, no matter how many USN records arrive for it.
+pub(crate) const MFT_READ_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(60);
 
 impl VolumeIndex {
     pub(crate) const DEFAULT_NAME_BYTES_PER_RECORD: usize = 25;
@@ -208,6 +218,7 @@ impl VolumeIndex {
             reparse_points: HashSet::new(),
             hardlink_data_complete: false,
             reparse_data_complete: false,
+            mft_read_at: HashMap::new(),
         }
     }
 
@@ -245,6 +256,7 @@ impl VolumeIndex {
             reparse_points: HashSet::new(),
             hardlink_data_complete: false,
             reparse_data_complete: false,
+            mft_read_at: HashMap::new(),
         }
     }
 
@@ -282,6 +294,7 @@ impl VolumeIndex {
             reparse_points: HashSet::new(),
             hardlink_data_complete: false,
             reparse_data_complete: false,
+            mft_read_at: HashMap::new(),
         }
     }
 
@@ -429,10 +442,10 @@ impl VolumeIndex {
         match old {
             Some(record) if record.parent_ref == parent_ref => {
                 // Same parent re-insert (e.g. long name + 8.3 short name).
-                // FRN is already in this parent's children — skip to avoid duplicates.
+                // FRN is already in this parent's children 鈥?skip to avoid duplicates.
             }
             Some(record) => {
-                // Different parent — this is a hardlink.  Save the OLD parent
+                // Different parent 鈥?this is a hardlink.  Save the OLD parent
                 // as an extra so `rebuild_children` can restore both entries.
                 let extras = self.hardlink_parents.entry(frn).or_default();
                 if !extras.contains(&record.parent_ref) {
@@ -674,6 +687,7 @@ impl VolumeIndex {
         self.reparse_points.clear();
         self.hardlink_data_complete = false;
         self.reparse_data_complete = false;
+        self.mft_read_at.clear();
     }
 
     /// Reset change tracking (call after a full `save_volume` persist).
@@ -691,6 +705,31 @@ impl VolumeIndex {
                 .map(|age| age <= max_age)
                 .unwrap_or(false)
         });
+    }
+
+    /// Whether `frn` may be re-read from the MFT now: FRNs read within the
+    /// cooldown window are skipped, so a hot file (live log append, database
+    /// write) is refreshed at most once per window instead of on every USN
+    /// record.
+    pub(crate) fn mft_read_allowed(&self, frn: u64) -> bool {
+        self.mft_read_at
+            .get(&frn)
+            .is_none_or(|last| last.elapsed() >= MFT_READ_COOLDOWN)
+    }
+
+    /// Records that precise MFT reads for `frns` just completed.
+    pub(crate) fn mark_mft_read(&mut self, frns: impl IntoIterator<Item = u64>) {
+        let now = std::time::Instant::now();
+        for frn in frns {
+            self.mft_read_at.insert(frn, now);
+        }
+    }
+
+    /// Drop expired cooldown entries (bounded memory; called with the
+    /// periodic persist cycle).
+    pub(crate) fn prune_mft_read_cooldown(&mut self) {
+        self.mft_read_at
+            .retain(|_, last| last.elapsed() < MFT_READ_COOLDOWN);
     }
 
     /// Release excess capacity after a bulk load/scan has stabilized.
@@ -724,7 +763,7 @@ impl VolumeIndex {
             edges.push((Self::normalized_parent_bucket(frn, record.parent_ref), frn));
         }
 
-        // Extra parents from hardlinks — the file appears in these
+        // Extra parents from hardlinks 鈥?the file appears in these
         // directories too, matching Explorer's recursive size counting.
         // Skip entries that match the primary parent_ref (invariant should
         // already prevent this, but guard against stale DB data).
@@ -983,7 +1022,7 @@ fn matches_all_tokens(haystack: &str, tokens: &[&str]) -> bool {
 /// entire name arena. Non-ASCII names use the Unicode-safe fallback.
 ///
 /// Each volume's read lock is acquired independently for the duration of
-/// scanning that single volume only — see `volume_indices` (F5.4). A USN
+/// scanning that single volume only 鈥?see `volume_indices` (F5.4). A USN
 /// writer on volume D no longer blocks a search reading volume C.
 pub fn search_page(
     handles: &[crate::volume_indices::VolumeIndexHandle],
@@ -1127,7 +1166,7 @@ mod tests {
 
         // "real" dir (non-reparse) with a file
         assert!(index.insert_record(10, "real", root, true, false));
-        // "junction" dir (reparse) — in real NTFS, junction FRNs have
+        // "junction" dir (reparse) 鈥?in real NTFS, junction FRNs have
         // no children in the MFT, but this test verifies that even if
         // children exist (as with OneDrive cloud folders), they are counted.
         assert!(index.insert_record(11, "junction", root, true, true));
@@ -1246,14 +1285,14 @@ mod tests {
     fn search_page_preserves_unicode_case_insensitive_fallback() {
         let mut index = VolumeIndex::empty('C');
         index.state = IndexState::Ready;
-        assert!(index.insert_record(10, "Relatório Café.txt", 5, false, false));
+        assert!(index.insert_record(10, "Relat贸rio Caf茅.txt", 5, false, false));
 
         let handle = handle_from(index);
-        let page = search_page(&[handle], "relatório café", 0, 10);
+        let page = search_page(&[handle], "relat贸rio caf茅", 0, 10);
 
         assert_eq!(page.total_matches, Some(1));
         assert_eq!(page.items.len(), 1);
-        assert_eq!(page.items[0].name, "Relatório Café.txt");
+        assert_eq!(page.items[0].name, "Relat贸rio Caf茅.txt");
     }
 
     #[test]

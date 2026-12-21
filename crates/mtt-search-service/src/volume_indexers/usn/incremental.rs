@@ -18,6 +18,10 @@ const INCREMENTAL_CONTENTION_LOG_INTERVAL: std::time::Duration = std::time::Dura
 
 const SECURITY_ID_CYCLE_BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// With no IPC client connected, budgeted maintenance runs at most once per
+/// this interval (instead of every 2 s journal poll).
+const IDLE_MAINTENANCE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+
 fn next_journal_poll_delay(previous_usn: i64, current_usn: i64) -> std::time::Duration {
     if current_usn > previous_usn {
         // A read is limited to one buffer, not the entire pending journal.
@@ -54,6 +58,9 @@ fn apply_metrics(
     let now = std::time::Instant::now();
     // Resolving a saved retry changes snapshot state even if its size is unchanged.
     index.binary_dirty |= !updates.is_empty();
+    // Successfully-read records enter the re-read cooldown (unresolved ones
+    // stay retryable — they were not actually read).
+    index.mark_mft_read(updates.iter().map(|(frn, _)| *frn));
     for (frn, metrics) in updates {
         index.update_file_metrics(*frn, *metrics, now);
     }
@@ -71,6 +78,7 @@ pub(super) fn run_incremental(
     shutdown: VolumeStopSignal,
 ) {
     let mut last_persist = std::time::Instant::now();
+    let mut last_idle_maintenance: Option<std::time::Instant> = None;
     let mut contention_retries = 0u64;
     let mut contention_applied_after_retry = 0u64;
     let mut contention_skipped_cycles = 0u64;
@@ -168,6 +176,20 @@ pub(super) fn run_incremental(
             break 'incremental;
         }
 
+        // Budgeted maintenance (hardlink refresh, security-id warm-up, size
+        // refresh) runs at full cadence while a client is active. With no
+        // client connected there is nothing to pre-warm for — throttle to one
+        // pass per IDLE_MAINTENANCE_INTERVAL so continuous background file
+        // churn (log writers, telemetry) cannot keep pegging a full core.
+        let client_recent = crate::client_recently_active();
+        let maintenance_due = client_recent
+            || last_idle_maintenance
+                .map_or(true, |last| last.elapsed() >= IDLE_MAINTENANCE_INTERVAL);
+        if maintenance_due {
+            last_idle_maintenance = Some(std::time::Instant::now());
+        }
+
+        if maintenance_due {
         {
             let pending_frns: Vec<u64> = match handle.try_write() {
                 Some(mut vol) => {
@@ -244,20 +266,23 @@ pub(super) fn run_incremental(
                 }
             }
         }
+        }
 
         if shutdown.is_stopped() {
             break 'incremental;
         }
-        super::link_refresh::refresh_pending_links(drive_letter, &handle, &shutdown);
-        // Warm the directory security ids that per-user access scopes need,
-        // so the first Disk Analysis or folder-size request does not wait.
-        crate::access_scope::fill_security_ids(
-            drive_letter,
-            &handle,
-            Some(SECURITY_ID_CYCLE_BUDGET),
-            false,
-            || shutdown.is_stopped(),
-        );
+        if maintenance_due {
+            super::link_refresh::refresh_pending_links(drive_letter, &handle, &shutdown);
+            // Warm the directory security ids that per-user access scopes need,
+            // so the first Disk Analysis or folder-size request does not wait.
+            crate::access_scope::fill_security_ids(
+                drive_letter,
+                &handle,
+                Some(SECURITY_ID_CYCLE_BUDGET),
+                false,
+                || shutdown.is_stopped(),
+            );
+        }
 
         if last_contention_log.elapsed() >= INCREMENTAL_CONTENTION_LOG_INTERVAL {
             if contention_retries > 0
@@ -295,6 +320,7 @@ pub(super) fn run_incremental(
             {
                 let mut vol = handle.write();
                 vol.prune_old_modifications(std::time::Duration::from_secs(600));
+                vol.prune_mft_read_cooldown();
                 vol.dir_modified_at.shrink_to_fit();
             }
 

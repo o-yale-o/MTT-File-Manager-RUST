@@ -115,6 +115,10 @@ fn fill_batches(
                 read += ids.len();
                 let mut vol = handle.write();
                 vol.dir_security_ids.extend(ids);
+                // The batch was just read from the MFT: start its cooldown so
+                // churn on the same directories is not re-read on every USN
+                // record.
+                vol.mark_mft_read(batch.iter().copied());
                 // Persist a completed fill so the next start restores it.
                 if vol.pending_security_ids.is_empty() {
                     vol.binary_dirty = true;

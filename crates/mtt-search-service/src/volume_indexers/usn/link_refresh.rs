@@ -67,6 +67,8 @@ fn refresh_batch(
         .iter()
         .filter(|(frn, links)| vol.set_file_links(*frn, links))
         .count();
+    // Batch read from the MFT: start the re-read cooldown.
+    vol.mark_mft_read(batch.iter().copied());
     Ok((changed, unresolved))
 }
 

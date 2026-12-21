@@ -297,6 +297,10 @@ pub(super) fn handle_client_with_verifier(
         return;
     }
 
+    // Valid request from a verified client: the indexers may pre-warm at
+    // full cadence for a while (see run_incremental's maintenance gating).
+    crate::note_client_activity();
+
     match request {
         SearchRequest::Ping => {
             let _ = send_response(pipe, &SearchResponse::Pong);
